@@ -287,6 +287,23 @@
         osc.stop(now + i * 0.09 + 0.58);
       });
     }
+
+    playSnapTick() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(760, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.035);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + 0.005);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.042);
+      osc.connect(gain);
+      gain.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 0.048);
+    }
   }
 
   // DOM References
@@ -338,6 +355,7 @@
   let wheelRadius = 150;
   let lighthouseRadius = 42;
   let spawnRadius = 560;
+  let gridCell = 72;
   let dpr = 1;
 
   // Game state
@@ -363,7 +381,24 @@
   let gateHalfArc = 0.56; // ~64 deg total open Beacon Gate
   let usePointerAim = false;
   let pointerAngle = -Math.PI / 2;
-  const keys = { left: false, right: false };
+  const keys = { left: false, right: false, up: false, down: false };
+
+  // Movable Tracing Wheel sprite (smooth movement + grid-snapped boundary tracing)
+  const tracer = {
+    x: 0,
+    y: 0,
+    vx: 0,
+    vy: 0,
+    spin: 0,
+    snapGX: 2,
+    snapGY: 0,
+    snapX: 0,
+    snapY: 0,
+    pulse: 0,
+    wakeTimer: 0,
+    initialized: false,
+  };
+  let tracePath = []; // array of { gx, gy } snapped grid intersections
 
   // Flare ability
   let flareCharge = 50; // 0..100
@@ -420,11 +455,142 @@
     wheelRadius = clamp(minDim * 0.225, 96, 175);
     lighthouseRadius = clamp(wheelRadius * 0.27, 28, 46);
     spawnRadius = Math.hypot(cx, cy) + 70;
+    gridCell = clamp(Math.round(minDim / 10), 60, 88);
+
+    if (!tracer.initialized) {
+      resetTracer();
+    } else {
+      tracer.x = clamp(tracer.x, 36, width - 36);
+      tracer.y = clamp(tracer.y, 36, height - 36);
+      const snapped = worldToNearestGrid(tracer.x, tracer.y);
+      tracer.snapGX = snapped.gx;
+      tracer.snapGY = snapped.gy;
+      const pos = gridToWorld(snapped.gx, snapped.gy);
+      tracer.snapX = pos.x;
+      tracer.snapY = pos.y;
+    }
 
     if (seaStreaks.length === 0) {
       initAtmosphere();
     }
     buildCoastalGeometry();
+  }
+
+  function gridToWorld(gx, gy) {
+    return {
+      x: cx + gx * gridCell,
+      y: cy + gy * gridCell,
+    };
+  }
+
+  function worldToNearestGrid(x, y) {
+    return {
+      gx: Math.round((x - cx) / gridCell),
+      gy: Math.round((y - cy) / gridCell),
+    };
+  }
+
+  function resetTracer() {
+    // Start resting cleanly on a major grid intersection east of the lighthouse
+    const startGX = 2;
+    const startGY = 0;
+    const pos = gridToWorld(startGX, startGY);
+    tracer.x = pos.x;
+    tracer.y = pos.y;
+    tracer.vx = 0;
+    tracer.vy = 0;
+    tracer.spin = 0;
+    tracer.snapGX = startGX;
+    tracer.snapGY = startGY;
+    tracer.snapX = pos.x;
+    tracer.snapY = pos.y;
+    tracer.pulse = 0;
+    tracer.wakeTimer = 0;
+    tracer.initialized = true;
+    tracePath = [{ gx: startGX, gy: startGY }];
+  }
+
+  function pushTraceNode(gx, gy) {
+    const last = tracePath[tracePath.length - 1];
+    if (last && last.gx === gx && last.gy === gy) return;
+
+    // If moving diagonally between two grid corners, insert an orthogonal bridge
+    // so every traced boundary segment stays snapped strictly to grid lines.
+    if (last && Math.abs(gx - last.gx) === 1 && Math.abs(gy - last.gy) === 1) {
+      tracePath.push({ gx, gy: last.gy });
+    }
+
+    tracePath.push({ gx, gy });
+    if (tracePath.length > 64) {
+      tracePath.splice(0, tracePath.length - 64);
+    }
+
+    const pos = gridToWorld(gx, gy);
+    tracer.pulse = 1;
+    addRipple(pos.x, pos.y, 6, 0.72, "rgba(247, 207, 134, 0.7)");
+    spawnParticles(pos.x, pos.y, 5, "#ffe296", 20, 75, 0.35, 2.2);
+    sound.playSnapTick();
+  }
+
+  function clearTracePath() {
+    tracePath = [{ gx: tracer.snapGX, gy: tracer.snapGY }];
+    tracer.pulse = 0.85;
+    addRipple(tracer.snapX, tracer.snapY, 8, 0.85, "rgba(103, 232, 249, 0.65)");
+  }
+
+  function updateTracer(dt) {
+    const moveSpeed = 290;
+    let ix = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+    let iy = (keys.down ? 1 : 0) - (keys.up ? 1 : 0);
+    if (ix !== 0 && iy !== 0) {
+      const inv = Math.SQRT1_2;
+      ix *= inv;
+      iy *= inv;
+    }
+
+    const targetVx = ix * moveSpeed;
+    const targetVy = iy * moveSpeed;
+    const accel = ix !== 0 || iy !== 0 ? 14 : 11;
+    tracer.vx = lerp(tracer.vx, targetVx, clamp(dt * accel, 0, 1));
+    tracer.vy = lerp(tracer.vy, targetVy, clamp(dt * accel, 0, 1));
+
+    tracer.x = clamp(tracer.x + tracer.vx * dt, 36, width - 36);
+    tracer.y = clamp(tracer.y + tracer.vy * dt, 36, height - 36);
+
+    const speed = Math.hypot(tracer.vx, tracer.vy);
+    if (speed > 4) {
+      tracer.spin += ((tracer.vx + tracer.vy * 0.6) * dt) / 20;
+      tracer.wakeTimer -= dt;
+      if (tracer.wakeTimer <= 0) {
+        tracer.wakeTimer = 0.14;
+        addRipple(tracer.x, tracer.y, 8, 0.45, "rgba(127, 245, 255, 0.28)");
+      }
+    } else {
+      // Gentle magnetic settle toward the nearest grid intersection when idle
+      const nearest = worldToNearestGrid(tracer.x, tracer.y);
+      const pos = gridToWorld(nearest.gx, nearest.gy);
+      const dist = Math.hypot(pos.x - tracer.x, pos.y - tracer.y);
+      if (dist < gridCell * 0.42) {
+        tracer.x = lerp(tracer.x, pos.x, clamp(dt * 3.8, 0, 1));
+        tracer.y = lerp(tracer.y, pos.y, clamp(dt * 3.8, 0, 1));
+      }
+    }
+
+    // Snap boundary tracing to the nearest grid intersection
+    const nearest = worldToNearestGrid(tracer.x, tracer.y);
+    const snapPos = gridToWorld(nearest.gx, nearest.gy);
+    const distToSnap = Math.hypot(snapPos.x - tracer.x, snapPos.y - tracer.y);
+
+    tracer.snapGX = nearest.gx;
+    tracer.snapGY = nearest.gy;
+    tracer.snapX = snapPos.x;
+    tracer.snapY = snapPos.y;
+
+    if (distToSnap <= gridCell * 0.42) {
+      pushTraceNode(nearest.gx, nearest.gy);
+    }
+
+    tracer.pulse = Math.max(0, tracer.pulse - dt * 3.2);
   }
 
   function makeJaggedPoly(cx0, cy0, rx, ry, points, jitter, seed) {
@@ -644,6 +810,7 @@
     wheelAngularVel = 0;
     gateHalfArc = 0.56;
     usePointerAim = false;
+    resetTracer();
     watchBanner = {
       text: "WATCH I",
       sub: "DUSK CALM",
@@ -1017,15 +1184,8 @@
       }
     }
 
-    // Wheel rotation controls
-    const keyTurnSpeed = 3.55;
-    if (keys.left || keys.right) {
-      usePointerAim = false;
-      const dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
-      wheelAngularVel = lerp(wheelAngularVel, dir * keyTurnSpeed, clamp(dt * 14, 0, 1));
-      wheelAngle = normalizeAngle(wheelAngle + wheelAngularVel * dt);
-      wheelTargetAngle = wheelAngle;
-    } else if (usePointerAim) {
+    // Wheel rotation controls (mouse/touch rotates the lighthouse Beacon Gate)
+    if (usePointerAim) {
       const diff = angleDiff(wheelAngle, pointerAngle);
       const step = diff * clamp(dt * 12.5, 0, 1);
       wheelAngle = normalizeAngle(wheelAngle + step);
@@ -1034,6 +1194,9 @@
       wheelAngularVel = lerp(wheelAngularVel, 0, clamp(dt * 10, 0, 1));
       wheelAngle = normalizeAngle(wheelAngle + wheelAngularVel * dt);
     }
+
+    // Movable Tracing Wheel sprite (WASD / Arrow keys with grid-snapped boundary tracing)
+    updateTracer(dt);
 
     // Spawner (first 3 spawns are curated for instant clarity!)
     spawnTimer -= dt;
@@ -1241,7 +1404,7 @@
 
   function drawChartGrid() {
     // Clear, crisp nautical coordinate grid overlaid on the dark ocean
-    const cell = clamp(Math.round(Math.min(width, height) / 10), 60, 88);
+    const cell = gridCell;
     ctx.save();
 
     // Vertical lines centered on the lighthouse
@@ -1941,6 +2104,170 @@
     }
   }
 
+  function drawTracingWheel() {
+    if (!tracer.initialized) return;
+    ctx.save();
+
+    // 1. Snapped grid-locked boundary trace polyline
+    if (tracePath.length >= 2) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.lineJoin = "round";
+
+      // Soft outer cyan glow
+      ctx.strokeStyle = "rgba(103, 232, 249, 0.24)";
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      for (let i = 0; i < tracePath.length; i++) {
+        const pt = gridToWorld(tracePath[i].gx, tracePath[i].gy);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+
+      // Crisp golden-brass traced boundary line
+      ctx.strokeStyle = "rgba(247, 207, 134, 0.88)";
+      ctx.lineWidth = 2.4;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      for (let i = 0; i < tracePath.length; i++) {
+        const pt = gridToWorld(tracePath[i].gx, tracePath[i].gy);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // Small brass corner nodes at each snapped grid intersection
+    for (let i = 0; i < tracePath.length; i++) {
+      const pt = gridToWorld(tracePath[i].gx, tracePath[i].gy);
+      ctx.fillStyle = i === tracePath.length - 1 ? "#8ff5ff" : "#f7cf86";
+      ctx.strokeStyle = "rgba(10, 25, 38, 0.85)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, i === tracePath.length - 1 ? 4.2 : 3.1, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    // 2. Magnetic snap tether + active target intersection diamond
+    const tetherDist = Math.hypot(tracer.snapX - tracer.x, tracer.snapY - tracer.y);
+    if (tetherDist > 3) {
+      ctx.strokeStyle = "rgba(127, 245, 255, 0.55)";
+      ctx.lineWidth = 1.3;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(tracer.x, tracer.y);
+      ctx.lineTo(tracer.snapX, tracer.snapY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    const snapGlowR = 14 + tracer.pulse * 10;
+    const sg = ctx.createRadialGradient(tracer.snapX, tracer.snapY, 2, tracer.snapX, tracer.snapY, snapGlowR);
+    sg.addColorStop(0, `rgba(127, 245, 255, ${0.55 + tracer.pulse * 0.35})`);
+    sg.addColorStop(1, "rgba(127, 245, 255, 0)");
+    ctx.fillStyle = sg;
+    ctx.beginPath();
+    ctx.arc(tracer.snapX, tracer.snapY, snapGlowR, 0, TAU);
+    ctx.fill();
+
+    // Diamond reticle snapped to the exact grid intersection
+    ctx.save();
+    ctx.translate(tracer.snapX, tracer.snapY);
+    ctx.rotate(Math.PI / 4);
+    const dSize = 6.5 + tracer.pulse * 2.5;
+    ctx.strokeStyle = "#f7cf86";
+    ctx.lineWidth = 1.8;
+    ctx.strokeRect(-dSize, -dSize, dSize * 2, dSize * 2);
+    ctx.restore();
+
+    // 3. Movable brass Tracing Wheel sprite (helm compass)
+    ctx.save();
+    ctx.translate(tracer.x, tracer.y);
+
+    // Subtle ground halo
+    const wh = ctx.createRadialGradient(0, 0, 4, 0, 0, 30);
+    wh.addColorStop(0, "rgba(255, 224, 140, 0.42)");
+    wh.addColorStop(0.55, "rgba(103, 232, 249, 0.16)");
+    wh.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = wh;
+    ctx.beginPath();
+    ctx.arc(0, 0, 30, 0, TAU);
+    ctx.fill();
+
+    // Water shadow
+    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.beginPath();
+    ctx.arc(2, 4, 17, 0, TAU);
+    ctx.fill();
+
+    // Rotating ship's wheel spokes & brass handles
+    ctx.save();
+    ctx.rotate(tracer.spin);
+    const spokes = 8;
+    for (let i = 0; i < spokes; i++) {
+      const a = (i * TAU) / spokes;
+      const cos = Math.cos(a);
+      const sin = Math.sin(a);
+      ctx.strokeStyle = i % 2 === 0 ? "#f7cf86" : "#c79144";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(cos * 6, sin * 6);
+      ctx.lineTo(cos * 21, sin * 21);
+      ctx.stroke();
+
+      // Turned handle knob
+      ctx.fillStyle = "#ffe6a8";
+      ctx.beginPath();
+      ctx.arc(cos * 21, sin * 21, 2.2, 0, TAU);
+      ctx.fill();
+    }
+
+    // Outer wooden/brass wheel rim
+    ctx.strokeStyle = "#3b2814";
+    ctx.lineWidth = 6.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 14.5, 0, TAU);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#e8bc6e";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, 14.5, 0, TAU);
+    ctx.stroke();
+    ctx.restore();
+
+    // Precision inner hub & glowing cyan jewel center
+    ctx.fillStyle = "#162d3d";
+    ctx.strokeStyle = "#f7cf86";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, 7.2, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#8ff5ff";
+    ctx.beginPath();
+    ctx.arc(0, 0, 3.2, 0, TAU);
+    ctx.fill();
+
+    // Tiny subtle velocity indicator pip when moving
+    const spd = Math.hypot(tracer.vx, tracer.vy);
+    if (spd > 15) {
+      const dirA = Math.atan2(tracer.vy, tracer.vx);
+      ctx.fillStyle = "#fff6cf";
+      ctx.beginPath();
+      ctx.arc(Math.cos(dirA) * 24, Math.sin(dirA) * 24, 2.4, 0, TAU);
+      ctx.fill();
+    }
+
+    ctx.restore();
+    ctx.restore();
+  }
+
   function render() {
     ctx.save();
     if (shakeMag > 0.1) {
@@ -1954,6 +2281,7 @@
     drawBeaconBeam();
     drawRockyShores();
     drawBoundaryWheel();
+    drawTracingWheel();
     drawEntities();
     drawLighthouse();
     drawVFX();
@@ -2000,8 +2328,18 @@
     const code = e.code;
     if (code === "ArrowLeft" || code === "KeyA") {
       keys.left = true;
+      if (state === "playing") e.preventDefault();
     } else if (code === "ArrowRight" || code === "KeyD") {
       keys.right = true;
+      if (state === "playing") e.preventDefault();
+    } else if (code === "ArrowUp" || code === "KeyW") {
+      keys.up = true;
+      if (state === "playing") e.preventDefault();
+    } else if (code === "ArrowDown" || code === "KeyS") {
+      keys.down = true;
+      if (state === "playing") e.preventDefault();
+    } else if (code === "KeyC" && state === "playing") {
+      clearTracePath();
     } else if (code === "Space") {
       if (state === "playing") {
         e.preventDefault();
@@ -2030,6 +2368,8 @@
   window.addEventListener("keyup", (e) => {
     if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = false;
     if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = false;
+    if (e.code === "ArrowUp" || e.code === "KeyW") keys.up = false;
+    if (e.code === "ArrowDown" || e.code === "KeyS") keys.down = false;
   });
 
   // UI Buttons
