@@ -10,7 +10,7 @@
   <div id="game-root">
     <canvas id="game-canvas" aria-label="Lighthouse Boundary Wheel game canvas"></canvas>
 
-    <!-- In-Game Minimal HUD -->
+    <!-- In-Game HUD (Phase 14) -->
     <div id="hud" class="hud hidden" aria-live="polite">
       <div class="hud-left">
         <div class="hud-card score-card">
@@ -21,13 +21,17 @@
           <span class="hud-label">CHAIN</span>
           <span id="hud-combo" class="hud-value">×1</span>
         </div>
+        <div class="hud-card timer-card" id="timer-card">
+          <span class="hud-label">TIME</span>
+          <span id="hud-timer" class="hud-value">01:15</span>
+        </div>
       </div>
 
       <div class="hud-center">
         <div class="watch-pill">
-          <span id="hud-watch">WATCH I</span>
+          <span id="hud-watch">LEVEL 1 / 5</span>
           <span class="watch-sep">•</span>
-          <span id="hud-status">DUSK CALM</span>
+          <span id="hud-status">HARBOR SHOAL</span>
         </div>
         <div class="territory-pill" id="hud-territory" aria-live="polite">
           <span id="hud-level" class="t-level">LVL 1</span>
@@ -38,16 +42,28 @@
           <span class="t-label">ACTUAL</span>
           <span id="hud-actual" class="t-val cyan">—</span>
         </div>
+        <div class="message-pill" id="hud-message" role="status" aria-live="polite">
+          Move to an intersection and press Space to begin tracing.
+        </div>
         <div class="integrity-bar" id="hud-integrity" aria-label="Lighthouse lantern integrity"></div>
       </div>
 
       <div class="hud-right">
-        <button id="btn-flare" class="hud-btn flare-btn" type="button" title="Trigger Foghorn Flare (Space / Click)">
+        <button id="btn-flare" class="hud-btn flare-btn" type="button" title="Trigger Foghorn Flare (F / Click)" aria-label="Trigger Foghorn Flare">
           <span class="flare-ring" id="flare-ring"></span>
           <span class="flare-text" id="flare-text">FLARE</span>
         </button>
-        <button id="btn-mute" class="hud-btn icon-btn" type="button" title="Toggle Sound (M)" aria-label="Toggle Sound">
+        <button id="btn-motion" class="hud-btn icon-btn" type="button" title="Toggle Reduced Motion" aria-label="Toggle Reduced Motion" aria-pressed="false">
+          ✦
+        </button>
+        <button id="btn-help" class="hud-btn icon-btn" type="button" title="Instructions (H)" aria-label="Open Instructions">
+          ?
+        </button>
+        <button id="btn-mute" class="hud-btn icon-btn" type="button" title="Toggle Sound (M)" aria-label="Toggle Sound" aria-pressed="false">
           🔊
+        </button>
+        <button id="btn-restart-hud" class="hud-btn icon-btn" type="button" title="Restart Level (R)" aria-label="Restart Level">
+          ↻
         </button>
         <button id="btn-pause" class="hud-btn icon-btn" type="button" title="Pause (P / Esc)" aria-label="Pause Game">
           ❚❚
@@ -59,14 +75,30 @@
     <div id="controls-hint" class="controls-hint hidden">
       <span><strong>WASD / Arrows</strong> Move Wheel</span>
       <span class="dot">•</span>
-      <span><strong>Space</strong> Start / Lock Trace</span>
+      <span><strong>Space</strong> Start / Close Trace</span>
       <span class="dot">•</span>
-      <span><strong>C</strong> Clear Trail</span>
+      <span><strong>C</strong> Clear</span>
       <span class="dot">•</span>
-      <span><strong>F / Click</strong> Foghorn Flare</span>
+      <span><strong>F / Click</strong> Flare</span>
+      <span class="dot">•</span>
+      <span><strong>P</strong> Pause</span>
     </div>
 
-    <!-- Title / Start Overlay -->
+    <!-- Responsive Touch Controls (Phase 17) -->
+    <div id="touch-controls" class="touch-controls hidden" aria-label="Touch controls">
+      <div class="dpad" role="group" aria-label="Directional movement pad">
+        <button type="button" class="touch-btn dpad-up" data-dir="up" aria-label="Move Up">▲</button>
+        <button type="button" class="touch-btn dpad-left" data-dir="left" aria-label="Move Left">◀</button>
+        <button type="button" class="touch-btn dpad-right" data-dir="right" aria-label="Move Right">▶</button>
+        <button type="button" class="touch-btn dpad-down" data-dir="down" aria-label="Move Down">▼</button>
+      </div>
+      <div class="touch-actions">
+        <button id="btn-touch-trace" type="button" class="touch-btn trace-btn" aria-label="Start or lock trace">TRACE</button>
+        <button id="btn-touch-clear" type="button" class="touch-btn clear-btn" aria-label="Clear active trace">CLEAR</button>
+      </div>
+    </div>
+
+    <!-- 1. Start Overlay (Phase 16) -->
     <section id="overlay-menu" class="overlay">
       <div class="panel menu-panel">
         <div class="emblem">
@@ -79,57 +111,168 @@
           <span class="title-main">Boundary Wheel</span>
         </h1>
         <p class="subtitle">
-          Turn the brass breakwater around the lantern tower.<br />
-          Open the golden gate for friendly vessels and shatter the storm.
+          Guide the brass tracing wheel across the stormy coastal chart.<br />
+          Seal exact target territories across 5 fog-swept levels before time runs out.
         </p>
 
         <div class="legend-grid">
           <div class="legend-item">
             <span class="legend-swatch gate-swatch"></span>
             <div>
-              <strong>Beacon Gate</strong>
-              <span>Pass boats &amp; repair buoys</span>
+              <strong>Trace Loop</strong>
+              <span>Space to start &amp; return to anchor</span>
             </div>
           </div>
           <div class="legend-item">
             <span class="legend-swatch ring-swatch"></span>
             <div>
-              <strong>Breakwater Ring</strong>
-              <span>Block &amp; shatter sea mines</span>
+              <strong>Exact Area</strong>
+              <span>Match the target cell count</span>
             </div>
           </div>
           <div class="legend-item">
-            <span class="legend-swatch flare-swatch"></span>
+            <span class="legend-swatch prism-swatch"></span>
             <div>
-              <strong>Foghorn Flare</strong>
-              <span>Space / Click when charged</span>
+              <strong>Beacon-Prisms</strong>
+              <span>Navigate around crystal obstacles</span>
             </div>
           </div>
         </div>
 
-        <div class="menu-actions">
+        <div class="menu-actions wrap">
           <button id="btn-play" class="primary-btn" type="button">SET SAIL</button>
-          <button id="btn-menu-mute" class="secondary-btn" type="button">SOUND: ON</button>
+          <button id="btn-instructions" class="secondary-btn" type="button">HOW TO PLAY</button>
+        </div>
+
+        <div class="menu-toggles">
+          <button id="btn-menu-mute" class="mini-btn" type="button">SOUND: ON</button>
+          <button id="btn-menu-motion" class="mini-btn" type="button">REDUCED MOTION: OFF</button>
         </div>
 
         <div class="best-strip" id="menu-best">BEST SCORE: 0</div>
       </div>
     </section>
 
-    <!-- Pause Overlay -->
+    <!-- 2. Instructions Overlay (Phase 16) -->
+    <section id="overlay-instructions" class="overlay hidden">
+      <div class="panel instructions-panel">
+        <h2 class="panel-title">HOW TO PLAY</h2>
+        <p class="subtitle">Master the coastal grid and complete all 5 watches.</p>
+
+        <ul class="instructions-list">
+          <li><strong>Move:</strong> Use <code>WASD</code>, Arrow keys, or the on-screen D-pad to glide the tracing wheel smoothly across the grid.</li>
+          <li><strong>Trace:</strong> Press <code>Space</code> (or tap <code>TRACE</code>) to anchor a starting point and record each grid intersection with a glowing trail.</li>
+          <li><strong>Close Boundary:</strong> Return to the pulsing <em>emerald start ring</em> to close a valid, non-intersecting loop. Self-crossing or prism collisions reject the path.</li>
+          <li><strong>Match Area:</strong> Enclosed cells are counted exactly via grid ray-casting. Match the level's <strong>TARGET</strong> cell count to clear the level.</li>
+          <li><strong>Avoid Obstacles:</strong> Steer around glowing <strong>beacon-prism assemblies</strong> and stay inside the outer chart borders.</li>
+          <li><strong>Sea Fog &amp; Timer:</strong> Drifting fog and refraction bands intensify each level—finish before the countdown hits <code>00:00</code>.</li>
+          <li><strong>Lighthouse Defense:</strong> Aim with your mouse/touch to align the Beacon Gate with incoming boats and block mines with the brass ring. Use <code>F</code> for Foghorn Flare.</li>
+        </ul>
+
+        <div class="menu-actions">
+          <button id="btn-instructions-close" class="primary-btn" type="button">GOT IT</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. Pause Overlay (Phase 16) -->
     <section id="overlay-pause" class="overlay hidden">
       <div class="panel compact-panel">
         <h2 class="panel-title">WATCH PAUSED</h2>
         <p class="subtitle">The beam holds steady against the tide.</p>
         <div class="menu-actions vertical">
           <button id="btn-resume" class="primary-btn" type="button">RESUME</button>
-          <button id="btn-restart-pause" class="secondary-btn" type="button">RESTART</button>
+          <button id="btn-pause-help" class="secondary-btn" type="button">INSTRUCTIONS</button>
+          <button id="btn-restart-level-pause" class="secondary-btn" type="button">RESTART LEVEL</button>
+          <button id="btn-restart-pause" class="secondary-btn" type="button">NEW VOYAGE</button>
           <button id="btn-quit" class="secondary-btn" type="button">TITLE SCREEN</button>
         </div>
       </div>
     </section>
 
-    <!-- Game Over Overlay -->
+    <!-- 4. Level Complete Overlay (Phase 16) -->
+    <section id="overlay-level-complete" class="overlay hidden">
+      <div class="panel compact-panel">
+        <div class="emblem">
+          <span class="emblem-line"></span>
+          <span class="emblem-star emerald-text">◆</span>
+          <span class="emblem-line"></span>
+        </div>
+        <h2 id="lc-title" class="panel-title">LEVEL 1 COMPLETE</h2>
+        <p id="lc-subtitle" class="subtitle">Exact territory area sealed before the fog closed in.</p>
+
+        <div class="stats-grid two-col">
+          <div class="stat-box">
+            <span class="stat-label">TARGET</span>
+            <span id="lc-target" class="stat-value gold">4</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">ACTUAL</span>
+            <span id="lc-actual" class="stat-value emerald">4</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">TIME BONUS</span>
+            <span id="lc-time-bonus" class="stat-value cyan">+0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">SCORE</span>
+            <span id="lc-score" class="stat-value">0</span>
+          </div>
+        </div>
+
+        <div class="menu-actions vertical">
+          <button id="btn-next-level" class="primary-btn" type="button">NEXT LEVEL</button>
+          <button id="btn-lc-restart" class="secondary-btn" type="button">REPLAY LEVEL</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. Victory Overlay (Phase 16) -->
+    <section id="overlay-victory" class="overlay hidden">
+      <div class="panel gameover-panel">
+        <div class="emblem">
+          <span class="emblem-line"></span>
+          <span class="emblem-star emerald-text">★</span>
+          <span class="emblem-line"></span>
+        </div>
+        <h2 class="panel-title">ALL 5 WATCHES SECURED</h2>
+        <p class="subtitle">Every coastal territory has been charted through the fog.</p>
+
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">SCORE</span>
+            <span id="vic-score" class="stat-value gold">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">BEST</span>
+            <span id="vic-best" class="stat-value">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">LEVELS</span>
+            <span id="vic-levels" class="stat-value emerald">5 / 5</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">CELLS SEALED</span>
+            <span id="vic-cells" class="stat-value cyan">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">RESCUED</span>
+            <span id="vic-rescued" class="stat-value">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">BLOCKED</span>
+            <span id="vic-blocked" class="stat-value amber">0</span>
+          </div>
+        </div>
+
+        <div class="menu-actions">
+          <button id="btn-victory-replay" class="primary-btn" type="button">PLAY AGAIN</button>
+          <button id="btn-victory-menu" class="secondary-btn" type="button">TITLE</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. Game Over Overlay (Phase 16) -->
     <section id="overlay-gameover" class="overlay hidden">
       <div class="panel gameover-panel">
         <div class="emblem">
@@ -137,7 +280,7 @@
           <span class="emblem-star crimson-text">⚓</span>
           <span class="emblem-line"></span>
         </div>
-        <h2 class="panel-title">LANTERN EXTINGUISHED</h2>
+        <h2 class="panel-title">WATCH LOST</h2>
         <p id="gameover-reason" class="subtitle">The storm breached the outer watch.</p>
 
         <div class="stats-grid">
@@ -150,8 +293,12 @@
             <span id="stat-best" class="stat-value">0</span>
           </div>
           <div class="stat-box">
-            <span class="stat-label">WATCH</span>
-            <span id="stat-watch" class="stat-value">I</span>
+            <span class="stat-label">LEVEL</span>
+            <span id="stat-watch" class="stat-value">1 / 5</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">TARGET</span>
+            <span id="stat-target" class="stat-value amber">4</span>
           </div>
           <div class="stat-box">
             <span class="stat-label">RESCUED</span>
@@ -159,16 +306,13 @@
           </div>
           <div class="stat-box">
             <span class="stat-label">BLOCKED</span>
-            <span id="stat-blocked" class="stat-value amber">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-label">MAX CHAIN</span>
-            <span id="stat-chain" class="stat-value">×1</span>
+            <span id="stat-blocked" class="stat-value">0</span>
           </div>
         </div>
 
-        <div class="menu-actions">
-          <button id="btn-retry" class="primary-btn" type="button">RELIGHT TOWER</button>
+        <div class="menu-actions wrap">
+          <button id="btn-retry-level" class="primary-btn" type="button">RETRY LEVEL</button>
+          <button id="btn-retry" class="secondary-btn" type="button">NEW VOYAGE</button>
           <button id="btn-gameover-menu" class="secondary-btn" type="button">TITLE</button>
         </div>
       </div>
