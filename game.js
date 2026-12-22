@@ -611,18 +611,63 @@
     rejectedTrace = null;
   }
 
-  function computeGridPolygonArea(path) {
-    if (path.length < 3) return 0;
-    let sum = 0;
-    for (let i = 0; i < path.length; i++) {
-      const a = path[i];
-      const b = path[(i + 1) % path.length];
-      sum += a.gx * b.gy - b.gx * a.gy;
+  function isPointInGridPolygon(px, py, path) {
+    // Even-odd ray-casting algorithm in grid-coordinate space.
+    // Testing cell centers (col + 0.5, row + 0.5) avoids collinear edge ambiguity.
+    let inside = false;
+    for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+      const xi = path[i].gx;
+      const yi = path[i].gy;
+      const xj = path[j].gx;
+      const yj = path[j].gy;
+      const intersects =
+        yi > py !== yj > py &&
+        px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+      if (intersects) inside = !inside;
     }
-    return Math.abs(sum) * 0.5;
+    return inside;
   }
 
-  function getPolygonCentroidCanvas(path) {
+  function computeEnclosedCells(path) {
+    if (path.length < 3) return { count: 0, cells: [] };
+    let minCol = grid.cols;
+    let maxCol = 0;
+    let minRow = grid.rows;
+    let maxRow = 0;
+    for (const p of path) {
+      if (p.gx < minCol) minCol = p.gx;
+      if (p.gx > maxCol) maxCol = p.gx;
+      if (p.gy < minRow) minRow = p.gy;
+      if (p.gy > maxRow) maxRow = p.gy;
+    }
+
+    minCol = Math.max(0, minCol);
+    maxCol = Math.min(grid.cols, maxCol);
+    minRow = Math.max(0, minRow);
+    maxRow = Math.min(grid.rows, maxRow);
+
+    const cells = [];
+    for (let col = minCol; col < maxCol; col++) {
+      for (let row = minRow; row < maxRow; row++) {
+        if (isPointInGridPolygon(col + 0.5, row + 0.5, path)) {
+          cells.push({ col, row });
+        }
+      }
+    }
+    return { count: cells.length, cells };
+  }
+
+  function getPolygonCentroidCanvas(path, cells = null) {
+    if (cells && cells.length > 0) {
+      let sx = 0;
+      let sy = 0;
+      for (const c of cells) {
+        const pt = gridToCanvas(c.col + 0.5, c.row + 0.5);
+        sx += pt.x;
+        sy += pt.y;
+      }
+      return { x: sx / cells.length, y: sy / cells.length };
+    }
     if (path.length === 0) return { x: tracer.x, y: tracer.y };
     let sx = 0;
     let sy = 0;
@@ -653,7 +698,8 @@
 
   function finalizeClosedBoundary() {
     const closedPath = tracePath.slice();
-    const area = computeGridPolygonArea(closedPath);
+    const enclosed = computeEnclosedCells(closedPath);
+    const area = enclosed.count;
     const start = closedPath[0];
     const startPos = gridToCanvas(start.gx, start.gy);
 
@@ -666,9 +712,10 @@
       return false;
     }
 
-    // Valid closed boundary!
+    // Valid closed boundary with exact enclosed cell list!
     closedBoundaries.push({
       path: closedPath,
+      cells: enclosed.cells,
       area,
       flash: 1,
     });
@@ -676,12 +723,13 @@
       closedBoundaries.shift();
     }
 
-    const pts = Math.round(area * 50) * combo;
+    const pts = area * 50 * combo;
     score += pts;
     addCharge(12);
     updateHUD();
 
-    const center = getPolygonCentroidCanvas(closedPath);
+    const center = getPolygonCentroidCanvas(closedPath, enclosed.cells);
+    const cellWord = area === 1 ? "CELL" : "CELLS";
     tracer.isTracing = false;
     tracePath = [];
     visitedIntersections = new Set();
@@ -691,7 +739,7 @@
     addRipple(startPos.x, startPos.y, 12, 1.7, "rgba(52, 211, 153, 0.92)");
     spawnParticles(startPos.x, startPos.y, 20, "#34d399", 55, 210, 0.65, 3.2);
     spawnParticles(center.x, center.y, 14, "#ffe296", 35, 130, 0.55, 2.8);
-    addFloatingText(center.x, center.y - 10, `CLOSED! +${pts}`, "#34d399");
+    addFloatingText(center.x, center.y - 12, `${area} ${cellWord} (+${pts})`, "#34d399");
     return true;
   }
 
@@ -2362,12 +2410,27 @@
     if (!tracer.initialized) return;
     ctx.save();
 
-    // 0. Render validated closed boundaries (glowing emerald-cyan filled regions)
+    // 0. Render validated closed boundaries with individually highlighted enclosed grid cells
     for (const cb of closedBoundaries) {
       if (cb.path.length < 3) continue;
       ctx.save();
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
+
+      // Highlight every exact enclosed grid cell
+      if (cb.cells && cb.cells.length > 0) {
+        const inset = 3;
+        for (const c of cb.cells) {
+          const tl = gridToCanvas(c.col, c.row);
+          ctx.fillStyle = `rgba(52, 211, 153, ${0.13 + cb.flash * 0.22})`;
+          ctx.strokeStyle = `rgba(110, 245, 200, ${0.26 + cb.flash * 0.3})`;
+          ctx.lineWidth = 1;
+          ctx.fillRect(tl.x + inset, tl.y + inset, grid.cellSize - inset * 2, grid.cellSize - inset * 2);
+          ctx.strokeRect(tl.x + inset, tl.y + inset, grid.cellSize - inset * 2, grid.cellSize - inset * 2);
+        }
+      }
+
+      // Outer glowing closed perimeter
       ctx.beginPath();
       for (let i = 0; i < cb.path.length; i++) {
         const pt = gridToCanvas(cb.path[i].gx, cb.path[i].gy);
@@ -2376,16 +2439,31 @@
       }
       ctx.closePath();
 
-      ctx.fillStyle = `rgba(52, 211, 153, ${0.14 + cb.flash * 0.24})`;
-      ctx.fill();
-
       ctx.strokeStyle = `rgba(52, 211, 153, ${0.28 + cb.flash * 0.35})`;
       ctx.lineWidth = 10;
       ctx.stroke();
 
-      ctx.strokeStyle = cb.flash > 0.2 ? "#d1fae5" : "rgba(110, 245, 200, 0.9)";
+      ctx.strokeStyle = cb.flash > 0.2 ? "#d1fae5" : "rgba(110, 245, 200, 0.92)";
       ctx.lineWidth = 2.6;
       ctx.stroke();
+
+      // Persistent calculated area readout badge at the enclosed region center
+      const center = getPolygonCentroidCanvas(cb.path, cb.cells);
+      const areaLabel = `${cb.area} ${cb.area === 1 ? "CELL" : "CELLS"}`;
+      ctx.font = "700 11px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(areaLabel).width;
+      const bw = tw + 14;
+      const bh = 20;
+      ctx.fillStyle = "rgba(6, 22, 30, 0.86)";
+      ctx.strokeStyle = "rgba(110, 245, 200, 0.72)";
+      ctx.lineWidth = 1.25;
+      ctx.fillRect(center.x - bw * 0.5, center.y - bh * 0.5, bw, bh);
+      ctx.strokeRect(center.x - bw * 0.5, center.y - bh * 0.5, bw, bh);
+      ctx.fillStyle = "#d1fae5";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(areaLabel, center.x, center.y + 0.5);
+
       ctx.restore();
     }
 
@@ -2789,6 +2867,7 @@
       closedCount: closedBoundaries.length,
       closedBoundaries: closedBoundaries.map((cb) => ({
         area: cb.area,
+        cells: cb.cells.map((c) => ({ col: c.col, row: c.row })),
         path: cb.path.map((p) => ({ col: p.gx, row: p.gy })),
       })),
     }),
