@@ -316,6 +316,10 @@
   const comboCard = document.getElementById("combo-card");
   const hudWatch = document.getElementById("hud-watch");
   const hudStatus = document.getElementById("hud-status");
+  const hudTerritory = document.getElementById("hud-territory");
+  const hudLevel = document.getElementById("hud-level");
+  const hudTarget = document.getElementById("hud-target");
+  const hudActual = document.getElementById("hud-actual");
   const hudIntegrity = document.getElementById("hud-integrity");
   const btnFlare = document.getElementById("btn-flare");
   const flareRing = document.getElementById("flare-ring");
@@ -417,6 +421,13 @@
     isTracing: false,
     initialized: false,
   };
+  const LEVEL_TARGETS = [4, 6, 8, 9, 12, 15, 16, 20];
+  let territoryLevel = 1;
+  let targetArea = LEVEL_TARGETS[0];
+  let lastActualArea = null;
+  let territoryFeedback = ""; // "" | "match" | "miss"
+  let territoryFeedbackTimer = 0;
+
   let tracePath = []; // array of { gx, gy } snapped grid intersections
   let visitedIntersections = new Set(); // unique "col,row" keys recorded during tracing
   let closedBoundaries = []; // valid closed polygons: { path, area, flash }
@@ -696,6 +707,23 @@
     addFloatingText(pos.x, pos.y - 22, reason, "#fb7185");
   }
 
+  function getTargetAreaForLevel(lvl) {
+    const maxSafe = Math.max(4, Math.floor(grid.rows * grid.cols * 0.45));
+    const raw =
+      lvl <= LEVEL_TARGETS.length
+        ? LEVEL_TARGETS[lvl - 1]
+        : LEVEL_TARGETS[LEVEL_TARGETS.length - 1] + (lvl - LEVEL_TARGETS.length) * 2;
+    return clamp(raw, 4, maxSafe);
+  }
+
+  function resetTerritoryLevel() {
+    territoryLevel = 1;
+    targetArea = getTargetAreaForLevel(territoryLevel);
+    lastActualArea = null;
+    territoryFeedback = "";
+    territoryFeedbackTimer = 0;
+  }
+
   function finalizeClosedBoundary() {
     const closedPath = tracePath.slice();
     const enclosed = computeEnclosedCells(closedPath);
@@ -712,34 +740,63 @@
       return false;
     }
 
-    // Valid closed boundary with exact enclosed cell list!
+    // Always record and display the actual calculated enclosed area
+    lastActualArea = area;
+    const center = getPolygonCentroidCanvas(closedPath, enclosed.cells);
+    const cellWord = area === 1 ? "CELL" : "CELLS";
+
+    // Check exact match against the level's target territory area
+    if (area !== targetArea) {
+      const hint = area < targetArea ? "TOO SMALL" : "TOO BIG";
+      territoryFeedback = "miss";
+      territoryFeedbackTimer = 1.1;
+      rejectTracePath(`${hint} (${area}/${targetArea})`, start.gx, start.gy);
+      updateHUD();
+      return false;
+    }
+
+    // Exact match! Save closed boundary and advance to the next level
     closedBoundaries.push({
       path: closedPath,
       cells: enclosed.cells,
       area,
+      target: targetArea,
+      level: territoryLevel,
       flash: 1,
     });
     if (closedBoundaries.length > 12) {
       closedBoundaries.shift();
     }
 
-    const pts = area * 50 * combo;
+    const pts = area * 120 * combo;
     score += pts;
-    addCharge(12);
+    combo = Math.min(8, combo + 1);
+    maxCombo = Math.max(maxCombo, combo);
+    popComboUI();
+    addCharge(25);
+
+    const completedLvl = territoryLevel;
+    territoryLevel += 1;
+    targetArea = getTargetAreaForLevel(territoryLevel);
+    territoryFeedback = "match";
+    territoryFeedbackTimer = 1.3;
+    watchBanner = {
+      text: `LEVEL ${territoryLevel}`,
+      sub: `TARGET: ${targetArea} CELLS`,
+      timer: 2.2,
+    };
     updateHUD();
 
-    const center = getPolygonCentroidCanvas(closedPath, enclosed.cells);
-    const cellWord = area === 1 ? "CELL" : "CELLS";
     tracer.isTracing = false;
     tracePath = [];
     visitedIntersections = new Set();
     tracer.pulse = 1;
-    beamFlash = Math.min(1, beamFlash + 0.55);
+    beamFlash = Math.min(1, beamFlash + 0.75);
     sound.playRepair();
-    addRipple(startPos.x, startPos.y, 12, 1.7, "rgba(52, 211, 153, 0.92)");
-    spawnParticles(startPos.x, startPos.y, 20, "#34d399", 55, 210, 0.65, 3.2);
-    spawnParticles(center.x, center.y, 14, "#ffe296", 35, 130, 0.55, 2.8);
-    addFloatingText(center.x, center.y - 12, `${area} ${cellWord} (+${pts})`, "#34d399");
+    addRipple(startPos.x, startPos.y, 12, 1.85, "rgba(52, 211, 153, 0.95)");
+    spawnParticles(startPos.x, startPos.y, 22, "#34d399", 60, 230, 0.7, 3.4);
+    spawnParticles(center.x, center.y, 18, "#ffe296", 40, 150, 0.6, 3.0);
+    addFloatingText(center.x, center.y - 12, `LVL ${completedLvl} MATCH! ${area} ${cellWord} (+${pts})`, "#34d399");
     return true;
   }
 
@@ -876,6 +933,15 @@
       rejectedTrace.timer -= dt;
       if (rejectedTrace.timer <= 0) {
         rejectedTrace = null;
+      }
+    }
+    if (territoryFeedbackTimer > 0) {
+      territoryFeedbackTimer = Math.max(0, territoryFeedbackTimer - dt);
+      if (territoryFeedbackTimer === 0) {
+        territoryFeedback = "";
+        if (hudTerritory) {
+          hudTerritory.classList.remove("match", "miss");
+        }
       }
     }
   }
@@ -1038,6 +1104,14 @@
     const statusIdx = Math.min(watch - 1, WATCH_TITLES.length - 1);
     hudStatus.textContent = WATCH_TITLES[statusIdx];
 
+    if (hudLevel && hudTarget && hudActual && hudTerritory) {
+      hudLevel.textContent = `LVL ${territoryLevel}`;
+      hudTarget.textContent = String(targetArea);
+      hudActual.textContent = lastActualArea === null ? "—" : String(lastActualArea);
+      hudTerritory.classList.toggle("match", territoryFeedback === "match");
+      hudTerritory.classList.toggle("miss", territoryFeedback === "miss");
+    }
+
     const pips = hudIntegrity.children;
     for (let i = 0; i < pips.length; i++) {
       pips[i].classList.toggle("lost", i >= integrity);
@@ -1097,11 +1171,12 @@
     wheelAngularVel = 0;
     gateHalfArc = 0.56;
     usePointerAim = false;
+    resetTerritoryLevel();
     resetTracer();
     watchBanner = {
-      text: "WATCH I",
-      sub: "DUSK CALM",
-      timer: 2.1,
+      text: `LEVEL ${territoryLevel}`,
+      sub: `TARGET: ${targetArea} CELLS`,
+      timer: 2.3,
     };
 
     buildIntegrityPips();
@@ -2862,11 +2937,16 @@
     isValidGridPos,
     getTrace: () => ({
       isTracing: tracer.isTracing,
+      level: territoryLevel,
+      targetArea,
+      lastActualArea,
       path: tracePath.map((p) => ({ col: p.gx, row: p.gy })),
       visited: Array.from(visitedIntersections),
       closedCount: closedBoundaries.length,
       closedBoundaries: closedBoundaries.map((cb) => ({
         area: cb.area,
+        target: cb.target,
+        level: cb.level,
         cells: cb.cells.map((c) => ({ col: c.col, row: c.row })),
         path: cb.path.map((p) => ({ col: p.gx, row: p.gy })),
       })),

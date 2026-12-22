@@ -151,6 +151,48 @@ body {
   color: var(--ivory);
 }
 
+.territory-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(6, 20, 32, 0.8);
+  border: 1px solid rgba(103, 232, 249, 0.34);
+  backdrop-filter: blur(8px);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.16s ease;
+}
+
+.territory-pill.match {
+  border-color: rgba(52, 211, 153, 0.9);
+  box-shadow: 0 0 18px rgba(52, 211, 153, 0.42);
+  transform: scale(1.06);
+}
+
+.territory-pill.miss {
+  border-color: rgba(251, 113, 133, 0.88);
+  box-shadow: 0 0 16px rgba(251, 113, 133, 0.36);
+}
+
+.t-level {
+  color: var(--brass-bright);
+}
+
+.t-label {
+  font-size: 9px;
+  color: var(--muted);
+}
+
+.t-val {
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 14px;
+  font-weight: 700;
+}
+
 .integrity-bar {
   display: flex;
   align-items: center;
