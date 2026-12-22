@@ -2875,9 +2875,9 @@
       const y = cy + Math.sin(ent.angle) * r;
       const heading = ent.angle + Math.PI;
 
-      // Phase 11: Sea fog gradually obscures distant target indicators
-      const distRatio = clamp((ent.dist - wheelRadius) / Math.max(120, spawnRadius - wheelRadius), 0, 1);
-      const visibility = clamp(1 - distRatio * def.fogDensity * 0.65, 0.32, 1);
+      // Phase 11: Sea fog gradually obscures distant target indicators as fog banks drift past
+      const fogCover = getFogObscurationAt(x, y);
+      const visibility = clamp(1 - fogCover * 0.82, 0.22, 1);
 
       ctx.save();
       ctx.globalAlpha = visibility;
@@ -2970,11 +2970,12 @@
       }
       ctx.restore();
 
-      // Distant edge indicator pips (gradually dimmed by fog density)
+      // Distant edge indicator pips (gradually obscured by drifting far-side fog)
       const maxVisible = Math.min(cx, cy) - 24;
       if (ent.dist > maxVisible) {
         const px = cx + Math.cos(ent.angle) * maxVisible;
         const py = cy + Math.sin(ent.angle) * maxVisible;
+        const fogCover = getFogObscurationAt(px, py);
         ctx.save();
         ctx.fillStyle =
           ent.type === "mine" || ent.type === "heavyMine"
@@ -2984,13 +2985,40 @@
             : ent.type === "swiftBoat"
             ? "#ffe28a"
             : "#67e8f9";
-        ctx.globalAlpha = clamp(0.82 - def.fogDensity * 0.55, 0.25, 0.8);
+        ctx.globalAlpha = clamp(0.9 * (1 - fogCover * 0.78), 0.16, 0.88);
         ctx.beginPath();
         ctx.arc(px, py, 4.5, 0, TAU);
         ctx.fill();
         ctx.restore();
       }
     }
+  }
+
+  // Helper: computes how heavily drifting sea fog obscures a given canvas point (0 = clear, 1 = dense fog)
+  function getFogObscurationAt(x, y) {
+    const def = currentLevelDef();
+    const maxDim = Math.max(width, height) * 0.52;
+    const distFromCenter = Math.hypot(x - cx, y - cy);
+    const radialFactor = clamp((distFromCenter - wheelRadius * 0.72) / Math.max(120, maxDim - wheelRadius * 0.72), 0, 1);
+
+    // Extra obscuration from any drifting fog bank currently passing over (x, y)
+    let bankCover = 0;
+    for (const f of fogBanks) {
+      const fx = f.x * width;
+      const fy = f.y * height;
+      const dx = (x - fx) / f.rx;
+      const dy = (y - fy) / f.ry;
+      const d2 = dx * dx + dy * dy;
+      if (d2 < 1) {
+        bankCover += (1 - d2) * f.alpha * def.fogDensity * 1.35;
+      }
+    }
+
+    // Keep the area immediately around the active tracing wheel clear for readability
+    const distTracer = Math.hypot(x - tracer.x, y - tracer.y);
+    const tracerClear = clamp((distTracer - 40) / 140, 0.35, 1);
+
+    return clamp((radialFactor * def.fogDensity * 0.72 + bankCover) * tracerClear, 0, 0.86);
   }
 
   // Phase 11 & 12: Drifting Sea Fog & Animated Refraction Bands
@@ -3333,6 +3361,7 @@
     isValidGridPos,
     getLevels: () => LEVELS.map((l) => ({ num: l.num, name: l.name, targetArea: l.targetArea, timeLimit: l.timeLimit, prisms: l.prisms.length })),
     getPrisms: () => beaconPrisms.map((p) => ({ col: p.col, row: p.row, x: p.x, y: p.y, radius: p.radius, hue: p.hue })),
+    getFogObscuration: getFogObscurationAt,
     getTrace: () => ({
       isTracing: tracer.isTracing,
       level: territoryLevel,
