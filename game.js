@@ -2089,6 +2089,23 @@
       ctx.arc(cx, cy, s.dist, s.angle, s.angle + s.len / Math.max(s.dist, 1));
       ctx.stroke();
     }
+
+    // Subtle moonlit water glints twinkling across the dark sea
+    if (!reducedMotion) {
+      for (let i = 0; i < 18; i++) {
+        const w = oceanWaves[i];
+        if (!w) continue;
+        const glint = Math.max(0, Math.sin(time * 3.1 + w.phase * 2.3));
+        if (glint < 0.65) continue;
+        const gx = w.x * width;
+        const gy = w.y * height;
+        const ga = (glint - 0.65) * 0.9;
+        ctx.fillStyle = `rgba(215, 244, 255, ${ga})`;
+        ctx.beginPath();
+        ctx.arc(gx, gy, 1.4 + (glint - 0.65) * 2.2, 0, TAU);
+        ctx.fill();
+      }
+    }
     ctx.restore();
   }
 
@@ -2207,6 +2224,19 @@
     ctx.beginPath();
     ctx.moveTo(cx, cy);
     ctx.arc(cx, cy, beamLen, startA, endA);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle rear Fresnel back-scatter fan for extra optical depth
+    const backHalf = gateHalfArc * 0.42;
+    const backA = wheelAngle + Math.PI;
+    const backGrad = ctx.createRadialGradient(cx, cy, lighthouseRadius * 0.4, cx, cy, beamLen * 0.42);
+    backGrad.addColorStop(0, `rgba(255, 232, 165, ${0.14 * shimmer})`);
+    backGrad.addColorStop(1, "rgba(120, 220, 240, 0)");
+    ctx.fillStyle = backGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, beamLen * 0.42, backA - backHalf, backA + backHalf);
     ctx.closePath();
     ctx.fill();
 
