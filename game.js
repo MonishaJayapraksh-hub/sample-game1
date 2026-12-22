@@ -2875,13 +2875,17 @@
       const y = cy + Math.sin(ent.angle) * r;
       const heading = ent.angle + Math.PI;
 
-      // Phase 11: Sea fog gradually obscures distant target indicators as fog banks drift past
+      // Phase 11 & 12: Apply sea fog attenuation + refraction band mirage distortion
       const fogCover = getFogObscurationAt(x, y);
       const visibility = clamp(1 - fogCover * 0.82, 0.22, 1);
+      const refract = getRefractionAt(x, y);
 
       ctx.save();
       ctx.globalAlpha = visibility;
-      ctx.translate(x, y);
+      ctx.translate(x + refract.dx, y + refract.dy);
+      if (refract.stretch > 0.01) {
+        ctx.scale(1 + refract.stretch, 1 - refract.stretch * 0.52);
+      }
 
       if (ent.type === "boat" || ent.type === "swiftBoat") {
         const isGold = ent.type === "swiftBoat";
@@ -2970,14 +2974,14 @@
       }
       ctx.restore();
 
-      // Distant edge indicator pips (gradually obscured by drifting far-side fog)
+      // Distant edge indicator pips (gradually obscured by fog & distorted by refraction bands)
       const maxVisible = Math.min(cx, cy) - 24;
       if (ent.dist > maxVisible) {
         const px = cx + Math.cos(ent.angle) * maxVisible;
         const py = cy + Math.sin(ent.angle) * maxVisible;
         const fogCover = getFogObscurationAt(px, py);
-        ctx.save();
-        ctx.fillStyle =
+        const pipRefract = getRefractionAt(px, py);
+        const pipColor =
           ent.type === "mine" || ent.type === "heavyMine"
             ? "#fb7185"
             : ent.type === "repair"
@@ -2985,9 +2989,29 @@
             : ent.type === "swiftBoat"
             ? "#ffe28a"
             : "#67e8f9";
-        ctx.globalAlpha = clamp(0.9 * (1 - fogCover * 0.78), 0.16, 0.88);
+        const baseAlpha = clamp(0.9 * (1 - fogCover * 0.78), 0.16, 0.88);
+        const rx = px + pipRefract.dx;
+        const ry = py + pipRefract.dy;
+
+        ctx.save();
+        // Faint chromatic mirage ghost echo when a refraction band bends this indicator
+        if (pipRefract.strength > 0.15) {
+          ctx.fillStyle = "rgba(120, 235, 255, 0.6)";
+          ctx.globalAlpha = baseAlpha * 0.45 * pipRefract.strength;
+          ctx.beginPath();
+          ctx.ellipse(rx - pipRefract.dx * 1.25, ry, 5.5 + pipRefract.stretch * 8, 3.8, 0, 0, TAU);
+          ctx.fill();
+
+          ctx.fillStyle = "rgba(255, 210, 140, 0.55)";
+          ctx.beginPath();
+          ctx.ellipse(rx + pipRefract.dx * 1.25, ry, 5.5 + pipRefract.stretch * 8, 3.8, 0, 0, TAU);
+          ctx.fill();
+        }
+
+        ctx.fillStyle = pipColor;
+        ctx.globalAlpha = baseAlpha;
         ctx.beginPath();
-        ctx.arc(px, py, 4.5, 0, TAU);
+        ctx.ellipse(rx, ry, 4.5 * (1 + pipRefract.stretch * 1.35), 4.5 * (1 - pipRefract.stretch * 0.55), 0, 0, TAU);
         ctx.fill();
         ctx.restore();
       }
@@ -3021,6 +3045,40 @@
     return clamp((radialFactor * def.fogDensity * 0.72 + bankCover) * tracerClear, 0, 0.86);
   }
 
+  // Helper: computes animated sea-fog refraction distortion at canvas point (x, y)
+  function getRefractionAt(x, y) {
+    const def = currentLevelDef();
+    const distFromCenter = Math.hypot(x - cx, y - cy);
+    // Keep central lighthouse area undistorted; distortion strengthens on distant targets
+    const distFactor = clamp((distFromCenter - wheelRadius * 0.85) / (wheelRadius * 1.1), 0, 1);
+    if (distFactor <= 0.01) return { dx: 0, dy: 0, stretch: 0, strength: 0 };
+
+    const waveSpeed = reducedMotion ? 0.2 : 1.0;
+    let dx = 0;
+    let dy = 0;
+    let strength = 0;
+    for (const band of refractionBands) {
+      const yBase = band.yNorm * height;
+      const waveY = yBase + Math.sin(x * band.freq + time * band.speed * waveSpeed + band.phase) * band.amp;
+      const distY = Math.abs(y - waveY);
+      const halfThick = band.thickness * 0.85;
+      if (distY < halfThick) {
+        const w = 1 - distY / halfThick;
+        const slope = Math.cos(x * band.freq + time * band.speed * waveSpeed + band.phase);
+        const ampScale = (reducedMotion ? 0.3 : 1) * (0.65 + def.fogDensity * 0.7);
+        dx += slope * w * 9.5 * ampScale * distFactor;
+        dy += (y - waveY) * w * 0.09 * ampScale * distFactor;
+        strength = Math.max(strength, w * distFactor);
+      }
+    }
+    return {
+      dx,
+      dy,
+      stretch: clamp(strength * (reducedMotion ? 0.08 : 0.26), 0, 0.28),
+      strength,
+    };
+  }
+
   // Phase 11 & 12: Drifting Sea Fog & Animated Refraction Bands
   function drawSeaFogAndRefraction() {
     const def = currentLevelDef();
@@ -3033,7 +3091,7 @@
       const yBase = band.yNorm * height;
       const g = ctx.createLinearGradient(0, yBase - band.thickness, 0, yBase + band.thickness);
       g.addColorStop(0, "rgba(130, 200, 225, 0)");
-      g.addColorStop(0.5, `rgba(175, 228, 248, ${bandAlpha * 0.6})`);
+      g.addColorStop(0.5, `rgba(175, 228, 248, ${bandAlpha * 0.68})`);
       g.addColorStop(1, "rgba(130, 200, 225, 0)");
       ctx.fillStyle = g;
       ctx.beginPath();
@@ -3048,6 +3106,17 @@
       }
       ctx.closePath();
       ctx.fill();
+
+      // Subtle shimmering caustic ridge line marking the peak lens bend
+      ctx.strokeStyle = `rgba(210, 242, 255, ${bandAlpha * 0.72})`;
+      ctx.lineWidth = 1.25;
+      ctx.beginPath();
+      for (let x = -20; x <= width + 20; x += 36) {
+        const y = yBase + Math.sin(x * band.freq + time * band.speed * waveSpeed + band.phase) * band.amp;
+        if (x === -20) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
     }
 
     // Drifting mist banks (Phase 11), softer directly over the central lighthouse
