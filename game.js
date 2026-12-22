@@ -1,0 +1,2064 @@
+(() => {
+  "use strict";
+
+  const STORAGE_KEY = "lighthouse_boundary_wheel_best_v1";
+  const TAU = Math.PI * 2;
+  const MAX_INTEGRITY = 4;
+
+  const WATCH_TITLES = [
+    "DUSK CALM",
+    "RISING TIDE",
+    "CROSSWINDS",
+    "SQUALL LINE",
+    "GALE FORCE",
+    "ABYSSAL FOG",
+    "IRON TEMPEST",
+    "MAELSTROM",
+  ];
+
+  const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+
+  function formatRoman(num) {
+    if (num <= 0) return "I";
+    if (num <= ROMAN.length) return ROMAN[num - 1];
+    return String(num);
+  }
+
+  function normalizeAngle(a) {
+    let r = a % TAU;
+    if (r < 0) r += TAU;
+    return r;
+  }
+
+  function angleDiff(a, b) {
+    let d = ((b - a + Math.PI) % TAU) - Math.PI;
+    if (d < -Math.PI) d += TAU;
+    return d;
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function rand(min, max) {
+    return min + Math.random() * (max - min);
+  }
+
+  // Procedural Web Audio Synthesizer (zero external dependencies)
+  class SoundEngine {
+    constructor() {
+      this.ctx = null;
+      this.muted = false;
+      this.master = null;
+      this.oceanGain = null;
+      this.started = false;
+    }
+
+    ensureContext() {
+      if (this.ctx) {
+        if (this.ctx.state === "suspended") {
+          this.ctx.resume().catch(() => {});
+        }
+        return;
+      }
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      this.ctx = new AudioCtx();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this.muted ? 0 : 0.65;
+      this.master.connect(this.ctx.destination);
+
+      this.startOceanAmbience();
+      this.started = true;
+    }
+
+    startOceanAmbience() {
+      if (!this.ctx) return;
+      const sampleRate = this.ctx.sampleRate;
+      const length = sampleRate * 3;
+      const buffer = this.ctx.createBuffer(1, length, sampleRate);
+      const data = buffer.getChannelData(0);
+      let last = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        // Soft brown-ish ocean noise
+        data[i] = (last + 0.028 * white) / 1.028;
+        last = data[i];
+        data[i] *= 2.4;
+      }
+
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = buffer;
+      noise.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 320;
+
+      // Gentle swell LFO
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      lfo.frequency.value = 0.14;
+      lfoGain.gain.value = 135;
+      lfo.connect(lfoGain);
+      lfoGain.connect(filter.frequency);
+      lfo.start();
+
+      this.oceanGain = this.ctx.createGain();
+      this.oceanGain.gain.value = 0.14;
+
+      noise.connect(filter);
+      filter.connect(this.oceanGain);
+      this.oceanGain.connect(this.master);
+      noise.start();
+    }
+
+    setMuted(muted) {
+      this.muted = muted;
+      if (this.master && this.ctx) {
+        this.master.gain.setTargetAtTime(muted ? 0 : 0.65, this.ctx.currentTime, 0.04);
+      }
+    }
+
+    toggleMute() {
+      this.setMuted(!this.muted);
+      return this.muted;
+    }
+
+    playBell(combo = 1, isGold = false) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const baseFreq = (isGold ? 587.33 : 440) * Math.pow(1.06, Math.min(combo - 1, 7));
+
+      const osc1 = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+
+      osc1.type = "triangle";
+      osc2.type = "sine";
+      osc1.frequency.setValueAtTime(baseFreq, now);
+      osc2.frequency.setValueAtTime(baseFreq * 2.0, now);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(isGold ? 0.24 : 0.19, now + 0.018);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.68);
+
+      osc1.connect(gain);
+      osc2.connect(gain);
+      gain.connect(this.master);
+
+      osc1.start(now);
+      osc2.start(now);
+      osc1.stop(now + 0.72);
+      osc2.stop(now + 0.72);
+    }
+
+    playClang(heavy = false) {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+
+      const osc = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+
+      osc.type = "sawtooth";
+      osc2.type = "square";
+      const f = heavy ? 130 : 185;
+      osc.frequency.setValueAtTime(f + rand(-12, 16), now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.45, now + 0.18);
+      osc2.frequency.setValueAtTime(f * 2.38, now);
+      osc2.frequency.exponentialRampToValueAtTime(f * 1.12, now + 0.12);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "bandpass";
+      filter.frequency.value = heavy ? 520 : 880;
+      filter.Q.value = 2.4;
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(heavy ? 0.26 : 0.18, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+      osc.connect(filter);
+      osc2.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + 0.24);
+      osc2.stop(now + 0.24);
+    }
+
+    playDamage() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(145, now);
+      osc.frequency.exponentialRampToValueAtTime(42, now + 0.42);
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(620, now);
+      filter.frequency.exponentialRampToValueAtTime(140, now + 0.42);
+
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.32, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+
+      osc.start(now);
+      osc.stop(now + 0.48);
+    }
+
+    playFlare() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+
+      // Deep resonant foghorn chord
+      [98, 146.83, 196].forEach((freq, idx) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        const filter = this.ctx.createBiquadFilter();
+
+        osc.type = idx === 0 ? "sawtooth" : "triangle";
+        osc.frequency.setValueAtTime(freq, now);
+        osc.frequency.exponentialRampToValueAtTime(freq * 0.96, now + 0.95);
+
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(480, now);
+        filter.frequency.exponentialRampToValueAtTime(220, now + 0.95);
+
+        gain.gain.setValueAtTime(0.001, now);
+        gain.gain.exponentialRampToValueAtTime(idx === 0 ? 0.16 : 0.1, now + 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.98);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.master);
+        osc.start(now);
+        osc.stop(now + 1.02);
+      });
+    }
+
+    playRepair() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const notes = [392, 493.88, 587.33, 783.99];
+      notes.forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(f, now + i * 0.065);
+        gain.gain.setValueAtTime(0.001, now + i * 0.065);
+        gain.gain.exponentialRampToValueAtTime(0.16, now + i * 0.065 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.065 + 0.36);
+        osc.connect(gain);
+        gain.connect(this.master);
+        osc.start(now + i * 0.065);
+        osc.stop(now + i * 0.065 + 0.38);
+      });
+    }
+
+    playWatchUp() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      [293.66, 369.99, 440].forEach((f, i) => {
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(f, now + i * 0.09);
+        gain.gain.setValueAtTime(0.001, now + i * 0.09);
+        gain.gain.exponentialRampToValueAtTime(0.14, now + i * 0.09 + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.09 + 0.55);
+        osc.connect(gain);
+        gain.connect(this.master);
+        osc.start(now + i * 0.09);
+        osc.stop(now + i * 0.09 + 0.58);
+      });
+    }
+  }
+
+  // DOM References
+  const canvas = document.getElementById("game-canvas");
+  const ctx = canvas.getContext("2d");
+
+  const hud = document.getElementById("hud");
+  const hudScore = document.getElementById("hud-score");
+  const hudCombo = document.getElementById("hud-combo");
+  const comboCard = document.getElementById("combo-card");
+  const hudWatch = document.getElementById("hud-watch");
+  const hudStatus = document.getElementById("hud-status");
+  const hudIntegrity = document.getElementById("hud-integrity");
+  const btnFlare = document.getElementById("btn-flare");
+  const flareRing = document.getElementById("flare-ring");
+  const flareText = document.getElementById("flare-text");
+  const btnMute = document.getElementById("btn-mute");
+  const btnPause = document.getElementById("btn-pause");
+  const controlsHint = document.getElementById("controls-hint");
+
+  const overlayMenu = document.getElementById("overlay-menu");
+  const overlayPause = document.getElementById("overlay-pause");
+  const overlayGameOver = document.getElementById("overlay-gameover");
+  const menuBest = document.getElementById("menu-best");
+
+  const btnPlay = document.getElementById("btn-play");
+  const btnMenuMute = document.getElementById("btn-menu-mute");
+  const btnResume = document.getElementById("btn-resume");
+  const btnRestartPause = document.getElementById("btn-restart-pause");
+  const btnQuit = document.getElementById("btn-quit");
+  const btnRetry = document.getElementById("btn-retry");
+  const btnGameOverMenu = document.getElementById("btn-gameover-menu");
+
+  const statScore = document.getElementById("stat-score");
+  const statBest = document.getElementById("stat-best");
+  const statWatch = document.getElementById("stat-watch");
+  const statRescued = document.getElementById("stat-rescued");
+  const statBlocked = document.getElementById("stat-blocked");
+  const statChain = document.getElementById("stat-chain");
+  const gameOverReason = document.getElementById("gameover-reason");
+
+  const sound = new SoundEngine();
+
+  // Viewport geometry
+  let width = 1280;
+  let height = 720;
+  let cx = 640;
+  let cy = 360;
+  let wheelRadius = 150;
+  let lighthouseRadius = 42;
+  let spawnRadius = 560;
+  let dpr = 1;
+
+  // Game state
+  let state = "menu"; // "menu" | "playing" | "paused" | "gameover"
+  let time = 0;
+  let lastFrame = performance.now();
+
+  let score = 0;
+  let bestScore = loadBestScore();
+  let combo = 1;
+  let maxCombo = 1;
+  let integrity = MAX_INTEGRITY;
+  let watch = 1;
+  let elapsedPlay = 0;
+  let rescuedCount = 0;
+  let blockedCount = 0;
+  let lastReason = "The storm breached the outer watch.";
+
+  // Wheel & controls
+  let wheelAngle = -Math.PI / 2;
+  let wheelTargetAngle = -Math.PI / 2;
+  let wheelAngularVel = 0;
+  let gateHalfArc = 0.56; // ~64 deg total open Beacon Gate
+  let usePointerAim = false;
+  let pointerAngle = -Math.PI / 2;
+  const keys = { left: false, right: false };
+
+  // Flare ability
+  let flareCharge = 50; // 0..100
+  let flareWave = null; // { r, maxR, alpha }
+
+  // Entities & VFX
+  let entities = [];
+  let particles = [];
+  let ripples = [];
+  let floatingTexts = [];
+  let seaStreaks = [];
+  let oceanWaves = [];
+  let coastalRocks = [];
+  let islandRocks = [];
+  let rainDrops = [];
+  let spawnTimer = 0.9;
+  let firstWaveStep = 0;
+  let repairCooldown = 28;
+  let watchBanner = { text: "", sub: "", timer: 0 };
+
+  // Camera shake & hit flash
+  let shakeMag = 0;
+  let damageFlash = 0;
+  let beamFlash = 0;
+
+  function loadBestScore() {
+    try {
+      const v = parseInt(localStorage.getItem(STORAGE_KEY) || "0", 10);
+      return Number.isFinite(v) ? v : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function saveBestScore(val) {
+    try {
+      localStorage.setItem(STORAGE_KEY, String(val));
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function resize() {
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = window.innerWidth;
+    height = window.innerHeight;
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    cx = width * 0.5;
+    cy = height * 0.5;
+    const minDim = Math.min(width, height);
+    wheelRadius = clamp(minDim * 0.225, 96, 175);
+    lighthouseRadius = clamp(wheelRadius * 0.27, 28, 46);
+    spawnRadius = Math.hypot(cx, cy) + 70;
+
+    if (seaStreaks.length === 0) {
+      initAtmosphere();
+    }
+    buildCoastalGeometry();
+  }
+
+  function makeJaggedPoly(cx0, cy0, rx, ry, points, jitter, seed) {
+    const verts = [];
+    for (let i = 0; i < points; i++) {
+      const a = (i / points) * TAU;
+      const n =
+        Math.sin(seed * 1.7 + i * 2.3) * 0.5 +
+        Math.cos(seed * 3.1 - i * 1.9) * 0.5;
+      const scale = 1 + n * jitter;
+      verts.push({
+        x: cx0 + Math.cos(a) * rx * scale,
+        y: cy0 + Math.sin(a) * ry * scale,
+      });
+    }
+    return verts;
+  }
+
+  function buildCoastalGeometry() {
+    // Frame the four corners with jagged coastal headlands & sea stacks
+    // Kept outside the core gameplay ring so the arena stays completely open.
+    const cornerScale = clamp(Math.min(width, height) / 760, 0.72, 1.28);
+    coastalRocks = [
+      // North-West rocky headland
+      {
+        phase: 0.2,
+        outer: makeJaggedPoly(width * 0.02, height * 0.03, 195 * cornerScale, 128 * cornerScale, 14, 0.22, 1.1),
+        mid: makeJaggedPoly(width * 0.01, height * 0.01, 145 * cornerScale, 92 * cornerScale, 12, 0.2, 2.4),
+        top: makeJaggedPoly(-10 * cornerScale, -8 * cornerScale, 96 * cornerScale, 60 * cornerScale, 10, 0.18, 3.7),
+      },
+      // North-East rocky outcrop + sea stack
+      {
+        phase: 1.5,
+        outer: makeJaggedPoly(width * 0.99, height * 0.02, 180 * cornerScale, 120 * cornerScale, 13, 0.24, 4.9),
+        mid: makeJaggedPoly(width * 1.0, height * 0.0, 126 * cornerScale, 82 * cornerScale, 11, 0.2, 6.2),
+        top: makeJaggedPoly(width + 6, -6, 82 * cornerScale, 52 * cornerScale, 9, 0.16, 7.5),
+      },
+      {
+        phase: 2.8,
+        outer: makeJaggedPoly(width * 0.84, height * 0.11, 46 * cornerScale, 30 * cornerScale, 9, 0.24, 8.8),
+        mid: makeJaggedPoly(width * 0.84, height * 0.105, 30 * cornerScale, 20 * cornerScale, 8, 0.18, 9.4),
+        top: makeJaggedPoly(width * 0.836, height * 0.1, 16 * cornerScale, 11 * cornerScale, 7, 0.15, 10.1),
+      },
+      // South-West cliff & tidal boulder
+      {
+        phase: 3.9,
+        outer: makeJaggedPoly(width * 0.01, height * 0.99, 210 * cornerScale, 132 * cornerScale, 14, 0.22, 11.3),
+        mid: makeJaggedPoly(width * 0.0, height * 1.0, 152 * cornerScale, 94 * cornerScale, 12, 0.19, 12.6),
+        top: makeJaggedPoly(-8, height + 6, 98 * cornerScale, 60 * cornerScale, 10, 0.16, 13.8),
+      },
+      {
+        phase: 5.1,
+        outer: makeJaggedPoly(width * 0.18, height * 0.9, 52 * cornerScale, 34 * cornerScale, 10, 0.25, 14.2),
+        mid: makeJaggedPoly(width * 0.18, height * 0.896, 33 * cornerScale, 22 * cornerScale, 8, 0.19, 15.7),
+        top: makeJaggedPoly(width * 0.176, height * 0.892, 17 * cornerScale, 12 * cornerScale, 7, 0.15, 16.4),
+      },
+      // South-East rocky shore & reef
+      {
+        phase: 0.9,
+        outer: makeJaggedPoly(width * 0.98, height * 0.97, 205 * cornerScale, 136 * cornerScale, 15, 0.23, 17.9),
+        mid: makeJaggedPoly(width * 0.99, height * 0.99, 148 * cornerScale, 96 * cornerScale, 12, 0.2, 18.6),
+        top: makeJaggedPoly(width + 10, height + 8, 92 * cornerScale, 62 * cornerScale, 10, 0.18, 19.3),
+      },
+      // Mid-west sea stack
+      {
+        phase: 2.1,
+        outer: makeJaggedPoly(width * 0.035, height * 0.48, 56 * cornerScale, 78 * cornerScale, 11, 0.24, 20.5),
+        mid: makeJaggedPoly(width * 0.025, height * 0.48, 36 * cornerScale, 52 * cornerScale, 9, 0.2, 21.8),
+        top: makeJaggedPoly(width * 0.018, height * 0.478, 19 * cornerScale, 28 * cornerScale, 7, 0.16, 22.9),
+      },
+      // Mid-east sea stack
+      {
+        phase: 4.3,
+        outer: makeJaggedPoly(width * 0.965, height * 0.54, 54 * cornerScale, 72 * cornerScale, 11, 0.24, 23.4),
+        mid: makeJaggedPoly(width * 0.975, height * 0.54, 34 * cornerScale, 48 * cornerScale, 9, 0.2, 24.7),
+        top: makeJaggedPoly(width * 0.982, height * 0.538, 18 * cornerScale, 26 * cornerScale, 7, 0.16, 25.6),
+      },
+    ];
+
+    // Jagged rocky shoal directly beneath the central lighthouse
+    islandRocks = {
+      outer: makeJaggedPoly(0, 0, lighthouseRadius * 1.48, lighthouseRadius * 1.38, 14, 0.16, 31.2),
+      mid: makeJaggedPoly(0, 0, lighthouseRadius * 1.22, lighthouseRadius * 1.15, 12, 0.14, 32.7),
+      boulders: [
+        { a: 0.45, d: 1.18, r: 0.22 },
+        { a: 1.45, d: 1.14, r: 0.18 },
+        { a: 2.35, d: 1.24, r: 0.24 },
+        { a: 3.4, d: 1.16, r: 0.19 },
+        { a: 4.55, d: 1.2, r: 0.21 },
+        { a: 5.55, d: 1.15, r: 0.17 },
+      ],
+    };
+  }
+
+  function tracePoly(verts, ox = 0, oy = 0, scale = 1) {
+    if (!verts || verts.length === 0) return;
+    ctx.beginPath();
+    for (let i = 0; i < verts.length; i++) {
+      const x = ox + verts[i].x * scale;
+      const y = oy + verts[i].y * scale;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+  }
+
+  function initAtmosphere() {
+    seaStreaks = [];
+    for (let i = 0; i < 42; i++) {
+      seaStreaks.push({
+        angle: rand(0, TAU),
+        dist: rand(wheelRadius * 1.15, spawnRadius),
+        len: rand(24, 68),
+        speed: rand(0.015, 0.055) * (Math.random() < 0.5 ? 1 : -1),
+        alpha: rand(0.05, 0.16),
+      });
+    }
+
+    oceanWaves = [];
+    for (let i = 0; i < 48; i++) {
+      oceanWaves.push({
+        x: rand(0, 1),
+        y: rand(0, 1),
+        w: rand(26, 62),
+        speed: rand(0.008, 0.022),
+        phase: rand(0, TAU),
+        alpha: rand(0.08, 0.2),
+      });
+    }
+
+    rainDrops = [];
+    for (let i = 0; i < 75; i++) {
+      rainDrops.push({
+        x: rand(0, width),
+        y: rand(0, height),
+        len: rand(12, 24),
+        speed: rand(420, 680),
+        alpha: rand(0.08, 0.24),
+      });
+    }
+  }
+
+  function buildIntegrityPips() {
+    hudIntegrity.innerHTML = "";
+    for (let i = 0; i < MAX_INTEGRITY; i++) {
+      const pip = document.createElement("span");
+      pip.className = "integrity-pip" + (i >= integrity ? " lost" : "");
+      hudIntegrity.appendChild(pip);
+    }
+  }
+
+  function updateHUD() {
+    hudScore.textContent = String(score);
+    hudCombo.textContent = `×${combo}`;
+    comboCard.classList.toggle("active", combo >= 2);
+
+    hudWatch.textContent = `WATCH ${formatRoman(watch)}`;
+    const statusIdx = Math.min(watch - 1, WATCH_TITLES.length - 1);
+    hudStatus.textContent = WATCH_TITLES[statusIdx];
+
+    const pips = hudIntegrity.children;
+    for (let i = 0; i < pips.length; i++) {
+      pips[i].classList.toggle("lost", i >= integrity);
+    }
+
+    const ready = flareCharge >= 100;
+    btnFlare.classList.toggle("ready", ready);
+    flareRing.style.background = `conic-gradient(#f7cf86 ${flareCharge}%, rgba(255,255,255,0.08) ${flareCharge}%)`;
+    flareText.textContent = ready ? "FLARE READY" : `FLARE ${Math.floor(flareCharge)}%`;
+
+    menuBest.textContent = `BEST SCORE: ${bestScore}`;
+    const muteLabel = sound.muted ? "🔇" : "🔊";
+    btnMute.textContent = muteLabel;
+    btnMenuMute.textContent = `SOUND: ${sound.muted ? "OFF" : "ON"}`;
+  }
+
+  function popComboUI() {
+    comboCard.classList.remove("pop");
+    void comboCard.offsetWidth;
+    comboCard.classList.add("pop");
+    setTimeout(() => comboCard.classList.remove("pop"), 150);
+  }
+
+  function showOverlay(target) {
+    overlayMenu.classList.toggle("hidden", target !== "menu");
+    overlayPause.classList.toggle("hidden", target !== "pause");
+    overlayGameOver.classList.toggle("hidden", target !== "gameover");
+    const playing = target === "none";
+    hud.classList.toggle("hidden", !playing);
+    controlsHint.classList.toggle("hidden", !playing);
+  }
+
+  function startGame() {
+    sound.ensureContext();
+    score = 0;
+    combo = 1;
+    maxCombo = 1;
+    integrity = MAX_INTEGRITY;
+    watch = 1;
+    elapsedPlay = 0;
+    rescuedCount = 0;
+    blockedCount = 0;
+    flareCharge = 50;
+    flareWave = null;
+    entities = [];
+    particles = [];
+    ripples = [];
+    floatingTexts = [];
+    spawnTimer = 0.7;
+    firstWaveStep = 0;
+    repairCooldown = 26;
+    shakeMag = 0;
+    damageFlash = 0;
+    beamFlash = 0;
+    wheelAngle = -Math.PI / 2;
+    wheelTargetAngle = wheelAngle;
+    wheelAngularVel = 0;
+    gateHalfArc = 0.56;
+    usePointerAim = false;
+    watchBanner = {
+      text: "WATCH I",
+      sub: "DUSK CALM",
+      timer: 2.1,
+    };
+
+    buildIntegrityPips();
+    updateHUD();
+    state = "playing";
+    showOverlay("none");
+  }
+
+  function togglePause() {
+    if (state === "playing") {
+      state = "paused";
+      showOverlay("pause");
+    } else if (state === "paused") {
+      state = "playing";
+      lastFrame = performance.now();
+      showOverlay("none");
+    }
+  }
+
+  function returnToMenu() {
+    state = "menu";
+    entities = [];
+    flareWave = null;
+    updateHUD();
+    showOverlay("menu");
+  }
+
+  function triggerGameOver(reason) {
+    lastReason = reason;
+    state = "gameover";
+    if (score > bestScore) {
+      bestScore = score;
+      saveBestScore(bestScore);
+    }
+
+    statScore.textContent = String(score);
+    statBest.textContent = String(bestScore);
+    statWatch.textContent = formatRoman(watch);
+    statRescued.textContent = String(rescuedCount);
+    statBlocked.textContent = String(blockedCount);
+    statChain.textContent = `×${maxCombo}`;
+    gameOverReason.textContent = reason;
+
+    updateHUD();
+    showOverlay("gameover");
+  }
+
+  function addCharge(amount) {
+    flareCharge = clamp(flareCharge + amount, 0, 100);
+  }
+
+  function triggerFlare() {
+    if (state !== "playing" || flareCharge < 100 || flareWave) return;
+    sound.ensureContext();
+    sound.playFlare();
+
+    flareCharge = 0;
+    flareWave = {
+      r: lighthouseRadius * 0.8,
+      maxR: spawnRadius * 0.95,
+      speed: 740,
+      alpha: 1,
+    };
+    shakeMag = Math.max(shakeMag, 9);
+    beamFlash = 1;
+    addRipple(cx, cy, lighthouseRadius, 2.2, "rgba(255, 224, 140, 0.8)");
+    spawnParticles(cx, cy, 28, "#ffe296", 120, 320, 0.75, 4);
+    updateHUD();
+  }
+
+  function addRipple(x, y, startR, speedScale = 1, color = "rgba(180, 225, 245, 0.45)") {
+    ripples.push({
+      x,
+      y,
+      r: startR,
+      maxR: startR + 58 * speedScale,
+      alpha: 0.85,
+      color,
+    });
+  }
+
+  function spawnParticles(x, y, count, color, minSpeed, maxSpeed, life, size) {
+    for (let i = 0; i < count; i++) {
+      const a = rand(0, TAU);
+      const spd = rand(minSpeed, maxSpeed);
+      particles.push({
+        x,
+        y,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd,
+        life: rand(life * 0.65, life * 1.15),
+        maxLife: life * 1.15,
+        size: rand(size * 0.55, size * 1.25),
+        color,
+      });
+    }
+  }
+
+  function addFloatingText(x, y, text, color) {
+    floatingTexts.push({
+      x,
+      y,
+      vy: -38,
+      text,
+      color,
+      life: 0.95,
+      maxLife: 0.95,
+    });
+  }
+
+  function isInGate(angle) {
+    return Math.abs(angleDiff(wheelAngle, angle)) <= gateHalfArc;
+  }
+
+  function spawnEntity(forcedType = null, forcedAngle = null) {
+    const angle = forcedAngle !== null ? forcedAngle : rand(0, TAU);
+    let type = forcedType;
+
+    if (!type) {
+      const r = Math.random();
+      if (repairCooldown <= 0 && integrity < MAX_INTEGRITY) {
+        type = "repair";
+        repairCooldown = rand(24, 34);
+      } else if (watch >= 2 && r < 0.14) {
+        type = "swiftBoat";
+      } else if (watch >= 3 && r < 0.30) {
+        type = "heavyMine";
+      } else if (r < 0.62) {
+        type = "mine";
+      } else {
+        type = "boat";
+      }
+    }
+
+    const baseSpeed = 62 + (watch - 1) * 9.5;
+    let speed = baseSpeed;
+    let radius = 14;
+    let hp = 1;
+
+    switch (type) {
+      case "boat":
+        speed = baseSpeed * rand(0.86, 1.04);
+        radius = 15;
+        break;
+      case "swiftBoat":
+        speed = baseSpeed * rand(1.18, 1.32);
+        radius = 14;
+        break;
+      case "repair":
+        speed = baseSpeed * 0.88;
+        radius = 15;
+        break;
+      case "mine":
+        speed = baseSpeed * rand(0.92, 1.12);
+        radius = 14;
+        break;
+      case "heavyMine":
+        speed = baseSpeed * rand(0.82, 0.98);
+        radius = 17;
+        hp = 2;
+        break;
+    }
+
+    const drift = watch >= 3 ? rand(-0.07, 0.07) : 0;
+
+    entities.push({
+      type,
+      angle: normalizeAngle(angle),
+      dist: spawnRadius,
+      speed,
+      baseSpeed: speed,
+      drift,
+      radius,
+      hp,
+      bobOffset: rand(0, TAU),
+      state: "approaching", // "approaching" | "docking" | "rebound"
+      passedWheel: false,
+      lit: false,
+      wakeTimer: 0,
+      reboundTimer: 0,
+    });
+  }
+
+  function applyDamage(x, y, reason) {
+    integrity = Math.max(0, integrity - 1);
+    combo = 1;
+    damageFlash = 0.72;
+    shakeMag = Math.max(shakeMag, 12);
+    sound.playDamage();
+    spawnParticles(x, y, 22, "#fb7185", 80, 260, 0.65, 4);
+    addRipple(x, y, 10, 1.7, "rgba(251, 113, 133, 0.75)");
+    addFloatingText(x, y - 16, "BREACH!", "#fb7185");
+
+    if (integrity <= 0) {
+      triggerGameOver(reason);
+    } else {
+      updateHUD();
+    }
+  }
+
+  function handleEntityAtWheel(ent, x, y) {
+    const inGate = isInGate(ent.angle);
+
+    if (ent.type === "boat" || ent.type === "swiftBoat") {
+      if (inGate) {
+        // Safely passed through the Beacon Gate!
+        ent.passedWheel = true;
+        ent.state = "docking";
+        ent.lit = true;
+        ent.speed = Math.max(ent.speed, 135);
+        addRipple(x, y, 12, 1.2, "rgba(103, 232, 249, 0.65)");
+        spawnParticles(x, y, 8, "#8ff5ff", 40, 120, 0.45, 2.6);
+      } else {
+        // Hit the closed Breakwater Ring
+        ent.state = "wreck";
+        applyDamage(x, y, "A friendly lantern boat struck the closed breakwater.");
+      }
+      return;
+    }
+
+    if (ent.type === "repair") {
+      if (inGate) {
+        ent.passedWheel = true;
+        ent.state = "docking";
+        ent.lit = true;
+        ent.speed = Math.max(ent.speed, 130);
+        addRipple(x, y, 14, 1.3, "rgba(52, 211, 153, 0.75)");
+      } else {
+        // Repair buoy harmlessly splashes if blocked
+        ent.state = "wreck";
+        sound.playClang(false);
+        spawnParticles(x, y, 14, "#34d399", 50, 150, 0.48, 3);
+        addFloatingText(x, y - 12, "MISSED", "#9eb3c2");
+      }
+      return;
+    }
+
+    // Mines / Heavy Mines
+    if (ent.type === "mine" || ent.type === "heavyMine") {
+      if (inGate) {
+        // Slipped through the open gate!
+        ent.passedWheel = true;
+        ent.state = "docking";
+        ent.speed = Math.max(ent.speed, 155);
+      } else {
+        // Blocked by the Iron Breakwater Ring!
+        ent.hp -= 1;
+        sound.playClang(ent.type === "heavyMine");
+        shakeMag = Math.max(shakeMag, ent.type === "heavyMine" ? 6.5 : 4.2);
+
+        if (ent.hp > 0) {
+          // Heavy ironclad mine rebounds outward once!
+          ent.state = "rebound";
+          ent.reboundTimer = 0.55;
+          ent.speed = -165;
+          spawnParticles(x, y, 16, "#ffb86b", 70, 210, 0.48, 3.2);
+          addRipple(x, y, 10, 1.1, "rgba(255, 195, 110, 0.75)");
+          addFloatingText(x, y - 12, "CRACKED!", "#ffd18a");
+        } else {
+          ent.state = "wreck";
+          const pts = (ent.type === "heavyMine" ? 90 : 50) * combo;
+          score += pts;
+          blockedCount += 1;
+          combo = Math.min(8, combo + 1);
+          maxCombo = Math.max(maxCombo, combo);
+          popComboUI();
+          addCharge(ent.type === "heavyMine" ? 13 : 8);
+
+          spawnParticles(x, y, 18, "#f7b249", 70, 230, 0.55, 3.3);
+          addRipple(x, y, 12, 1.35, "rgba(247, 207, 134, 0.7)");
+          addFloatingText(x, y - 14, `+${pts}`, "#ffd97d");
+          updateHUD();
+        }
+      }
+    }
+  }
+
+  function handleEntityAtLighthouse(ent, x, y) {
+    if (ent.type === "boat" || ent.type === "swiftBoat") {
+      const isGold = ent.type === "swiftBoat";
+      const pts = (isGold ? 200 : 100) * combo;
+      score += pts;
+      rescuedCount += 1;
+      combo = Math.min(8, combo + 1);
+      maxCombo = Math.max(maxCombo, combo);
+      popComboUI();
+      addCharge(isGold ? 18 : 13);
+      beamFlash = Math.min(1, beamFlash + 0.45);
+      sound.playBell(combo, isGold);
+
+      spawnParticles(x, y, 18, isGold ? "#ffe28a" : "#7ff5ff", 60, 190, 0.65, 3.2);
+      addRipple(cx, cy, lighthouseRadius, 1.15, isGold ? "rgba(255, 224, 130, 0.7)" : "rgba(103, 232, 249, 0.6)");
+      addFloatingText(x, y - 18, `+${pts}`, isGold ? "#ffe28a" : "#7ff5ff");
+      updateHUD();
+    } else if (ent.type === "repair") {
+      if (integrity < MAX_INTEGRITY) {
+        integrity += 1;
+        addFloatingText(x, y - 18, "+1 LANTERN", "#34d399");
+      } else {
+        const bonus = 250 * combo;
+        score += bonus;
+        addFloatingText(x, y - 18, `+${bonus}`, "#34d399");
+      }
+      addCharge(15);
+      sound.playRepair();
+      spawnParticles(x, y, 22, "#34d399", 60, 210, 0.7, 3.5);
+      addRipple(cx, cy, lighthouseRadius, 1.35, "rgba(52, 211, 153, 0.75)");
+      updateHUD();
+    } else {
+      // Mine reached the lighthouse tower
+      applyDamage(x, y, "A drifting sea mine breached the lighthouse tower.");
+    }
+    ent.state = "wreck";
+  }
+
+  function update(dt) {
+    time += dt;
+
+    // Atmosphere always moves smoothly
+    for (const s of seaStreaks) {
+      s.angle = normalizeAngle(s.angle + s.speed * dt);
+    }
+    for (const w of oceanWaves) {
+      w.x += w.speed * dt;
+      if (w.x > 1.08) w.x = -0.08;
+    }
+
+    if (state === "menu") {
+      // Gentle scenic lighthouse sweep
+      wheelAngle = normalizeAngle(wheelAngle + dt * 0.32);
+      return;
+    }
+
+    if (state !== "playing") return;
+
+    elapsedPlay += dt;
+    repairCooldown -= dt;
+
+    // Watch progression every 22 seconds
+    const nextWatch = Math.min(12, 1 + Math.floor(elapsedPlay / 22));
+    if (nextWatch > watch) {
+      watch = nextWatch;
+      gateHalfArc = clamp(0.56 - (watch - 1) * 0.015, 0.44, 0.56);
+      watchBanner = {
+        text: `WATCH ${formatRoman(watch)}`,
+        sub: WATCH_TITLES[Math.min(watch - 1, WATCH_TITLES.length - 1)],
+        timer: 2.3,
+      };
+      sound.playWatchUp();
+      updateHUD();
+    }
+
+    if (watchBanner.timer > 0) {
+      watchBanner.timer = Math.max(0, watchBanner.timer - dt);
+    }
+
+    // Rain speeds up in higher watches
+    if (watch >= 2) {
+      const rainSpeedMult = 1 + Math.min(0.65, (watch - 2) * 0.14);
+      for (const r of rainDrops) {
+        r.x -= r.speed * 0.24 * rainSpeedMult * dt;
+        r.y += r.speed * rainSpeedMult * dt;
+        if (r.y > height + 30 || r.x < -30) {
+          r.x = rand(0, width + 180);
+          r.y = rand(-80, -10);
+        }
+      }
+    }
+
+    // Wheel rotation controls
+    const keyTurnSpeed = 3.55;
+    if (keys.left || keys.right) {
+      usePointerAim = false;
+      const dir = (keys.right ? 1 : 0) - (keys.left ? 1 : 0);
+      wheelAngularVel = lerp(wheelAngularVel, dir * keyTurnSpeed, clamp(dt * 14, 0, 1));
+      wheelAngle = normalizeAngle(wheelAngle + wheelAngularVel * dt);
+      wheelTargetAngle = wheelAngle;
+    } else if (usePointerAim) {
+      const diff = angleDiff(wheelAngle, pointerAngle);
+      const step = diff * clamp(dt * 12.5, 0, 1);
+      wheelAngle = normalizeAngle(wheelAngle + step);
+      wheelAngularVel = step / Math.max(dt, 0.001);
+    } else {
+      wheelAngularVel = lerp(wheelAngularVel, 0, clamp(dt * 10, 0, 1));
+      wheelAngle = normalizeAngle(wheelAngle + wheelAngularVel * dt);
+    }
+
+    // Spawner (first 3 spawns are curated for instant clarity!)
+    spawnTimer -= dt;
+    if (spawnTimer <= 0) {
+      if (firstWaveStep === 0) {
+        spawnEntity("boat", -Math.PI / 2 + 0.18);
+        spawnTimer = 2.1;
+      } else if (firstWaveStep === 1) {
+        spawnEntity("mine", Math.PI / 2 - 0.3);
+        spawnTimer = 2.0;
+      } else if (firstWaveStep === 2) {
+        spawnEntity("boat", -0.25);
+        spawnTimer = 1.9;
+      } else {
+        spawnEntity();
+        // Occasional paired spawn in Watch 3+
+        if (watch >= 3 && Math.random() < 0.28) {
+          const offset = rand(0.9, 2.2) * (Math.random() < 0.5 ? 1 : -1);
+          spawnEntity(Math.random() < 0.5 ? "mine" : "boat", rand(0, TAU) + offset);
+        }
+        const baseInterval = Math.max(0.72, 1.88 - (watch - 1) * 0.14);
+        spawnTimer = rand(baseInterval * 0.78, baseInterval * 1.18);
+      }
+      firstWaveStep += 1;
+    }
+
+    // Flare shockwave update
+    if (flareWave) {
+      flareWave.r += flareWave.speed * dt;
+      flareWave.alpha = 1 - flareWave.r / flareWave.maxR;
+
+      for (const ent of entities) {
+        if (ent.state === "wreck") continue;
+        if (Math.abs(ent.dist - flareWave.r) < 34) {
+          const ex = cx + Math.cos(ent.angle) * ent.dist;
+          const ey = cy + Math.sin(ent.angle) * ent.dist;
+          if (ent.type === "mine" || ent.type === "heavyMine") {
+            ent.state = "wreck";
+            const pts = 75 * combo;
+            score += pts;
+            blockedCount += 1;
+            spawnParticles(ex, ey, 16, "#ffe08a", 80, 240, 0.55, 3.2);
+            addFloatingText(ex, ey - 10, `+${pts}`, "#ffe08a");
+            updateHUD();
+          } else if (!ent.lit) {
+            ent.lit = true;
+            ent.speed = Math.max(ent.speed, 130);
+            addRipple(ex, ey, 10, 1.1, "rgba(255, 232, 150, 0.75)");
+          }
+        }
+      }
+
+      if (flareWave.r >= flareWave.maxR) {
+        flareWave = null;
+      }
+    }
+
+    // Update entities
+    for (const ent of entities) {
+      if (ent.state === "wreck") continue;
+
+      if (ent.state === "rebound") {
+        ent.reboundTimer -= dt;
+        ent.dist -= ent.speed * dt;
+        ent.speed = lerp(ent.speed, 0, clamp(dt * 4.5, 0, 1));
+        if (ent.reboundTimer <= 0) {
+          ent.state = "approaching";
+          ent.speed = ent.baseSpeed * 1.08;
+        }
+      } else {
+        ent.dist -= ent.speed * dt;
+        if (!ent.passedWheel) {
+          ent.angle = normalizeAngle(ent.angle + ent.drift * dt);
+        }
+      }
+
+      // Highlight boats inside golden beam cone
+      if ((ent.type === "boat" || ent.type === "swiftBoat" || ent.type === "repair") && isInGate(ent.angle)) {
+        ent.lit = true;
+      } else if (!ent.passedWheel && ent.type !== "repair") {
+        ent.lit = false;
+      }
+
+      const ex = cx + Math.cos(ent.angle) * ent.dist;
+      const ey = cy + Math.sin(ent.angle) * ent.dist;
+
+      // Subtle trailing wake ripple
+      ent.wakeTimer -= dt;
+      if (ent.wakeTimer <= 0 && ent.dist < spawnRadius - 40) {
+        ent.wakeTimer = 0.24;
+        addRipple(
+          ex,
+          ey,
+          4,
+          0.38,
+          ent.type === "mine" || ent.type === "heavyMine"
+            ? "rgba(251, 113, 133, 0.28)"
+            : "rgba(120, 235, 255, 0.28)"
+        );
+      }
+
+      // Check wheel crossing
+      if (!ent.passedWheel && ent.state === "approaching" && ent.dist <= wheelRadius + ent.radius * 0.45) {
+        handleEntityAtWheel(ent, ex, ey);
+      }
+
+      // Check lighthouse docking/impact
+      if (ent.state !== "wreck" && ent.dist <= lighthouseRadius + ent.radius * 0.55) {
+        handleEntityAtLighthouse(ent, ex, ey);
+      }
+    }
+
+    entities = entities.filter((e) => e.state !== "wreck");
+
+    // Particles
+    for (const p of particles) {
+      p.life -= dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.94;
+      p.vy *= 0.94;
+    }
+    particles = particles.filter((p) => p.life > 0);
+
+    // Ripples
+    for (const r of ripples) {
+      r.r += (r.maxR - r.r) * clamp(dt * 4.2, 0, 1);
+      r.alpha -= dt * 1.15;
+    }
+    ripples = ripples.filter((r) => r.alpha > 0.02);
+
+    // Floating score texts
+    for (const ft of floatingTexts) {
+      ft.life -= dt;
+      ft.y += ft.vy * dt;
+      ft.vy *= 0.96;
+    }
+    floatingTexts = floatingTexts.filter((ft) => ft.life > 0);
+
+    // Camera effects decay
+    shakeMag = Math.max(0, shakeMag - dt * 28);
+    damageFlash = Math.max(0, damageFlash - dt * 2.2);
+    beamFlash = Math.max(0, beamFlash - dt * 2.4);
+  }
+
+  function drawOcean() {
+    // Deep dark coastal ocean water gradient
+    const grad = ctx.createRadialGradient(cx, cy, lighthouseRadius * 0.5, cx, cy, Math.max(width, height) * 0.78);
+    grad.addColorStop(0, "#12344a");
+    grad.addColorStop(0.24, "#0b2233");
+    grad.addColorStop(0.58, "#061521");
+    grad.addColorStop(1, "#030910");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+
+    ctx.save();
+    // Subtle dark rolling swell bands
+    for (let i = 0; i < 6; i++) {
+      const yBase = ((i + 0.5) / 6) * height;
+      ctx.strokeStyle = `rgba(38, 92, 122, ${0.14 - i * 0.01})`;
+      ctx.lineWidth = 22;
+      ctx.beginPath();
+      for (let x = -20; x <= width + 20; x += 48) {
+        const y = yBase + Math.sin(x * 0.008 + time * 0.7 + i * 1.4) * 14;
+        if (x === -20) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    // Animated moonlit wave crests across the dark ocean
+    ctx.lineCap = "round";
+    for (const w of oceanWaves) {
+      const wx = w.x * width;
+      const wy = w.y * height + Math.sin(time * 1.8 + w.phase) * 3;
+      const shimmer = 0.55 + Math.sin(time * 2.4 + w.phase) * 0.45;
+      ctx.strokeStyle = `rgba(148, 212, 238, ${w.alpha * shimmer})`;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(wx - w.w * 0.5, wy);
+      ctx.quadraticCurveTo(wx, wy - 4.5, wx + w.w * 0.5, wy);
+      ctx.stroke();
+    }
+
+    // Concentric tide rings radiating from the island
+    ctx.strokeStyle = "rgba(130, 195, 220, 0.075)";
+    ctx.lineWidth = 1.2;
+    const wavePulse = (time * 16) % 68;
+    for (let r = wheelRadius + 56 + wavePulse; r < spawnRadius; r += 68) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, TAU);
+      ctx.stroke();
+    }
+
+    // Drifting current arcs
+    for (const s of seaStreaks) {
+      ctx.strokeStyle = `rgba(170, 225, 245, ${s.alpha})`;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(cx, cy, s.dist, s.angle, s.angle + s.len / Math.max(s.dist, 1));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawChartGrid() {
+    // Clear, crisp nautical coordinate grid overlaid on the dark ocean
+    const cell = clamp(Math.round(Math.min(width, height) / 10), 60, 88);
+    ctx.save();
+
+    // Vertical lines centered on the lighthouse
+    const colsLeft = Math.ceil(cx / cell);
+    const colsRight = Math.ceil((width - cx) / cell);
+    for (let i = -colsLeft; i <= colsRight; i++) {
+      const x = Math.round(cx + i * cell) + 0.5;
+      const isMajor = i % 2 === 0;
+      ctx.strokeStyle = isMajor ? "rgba(120, 198, 226, 0.22)" : "rgba(95, 168, 198, 0.11)";
+      ctx.lineWidth = isMajor ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, height);
+      ctx.stroke();
+    }
+
+    // Horizontal lines centered on the lighthouse
+    const rowsUp = Math.ceil(cy / cell);
+    const rowsDown = Math.ceil((height - cy) / cell);
+    for (let j = -rowsUp; j <= rowsDown; j++) {
+      const y = Math.round(cy + j * cell) + 0.5;
+      const isMajor = j % 2 === 0;
+      ctx.strokeStyle = isMajor ? "rgba(120, 198, 226, 0.22)" : "rgba(95, 168, 198, 0.11)";
+      ctx.lineWidth = isMajor ? 1.2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(width, y);
+      ctx.stroke();
+    }
+
+    // Crisp crosshair ticks at major intersections
+    ctx.strokeStyle = "rgba(217, 167, 90, 0.34)";
+    ctx.lineWidth = 1.25;
+    for (let i = -colsLeft; i <= colsRight; i++) {
+      if (i % 2 !== 0) continue;
+      const x = cx + i * cell;
+      for (let j = -rowsUp; j <= rowsDown; j++) {
+        if (j % 2 !== 0) continue;
+        const y = cy + j * cell;
+        if (Math.hypot(x - cx, y - cy) < wheelRadius * 0.9) continue;
+        ctx.beginPath();
+        ctx.moveTo(x - 5, y);
+        ctx.lineTo(x + 5, y);
+        ctx.moveTo(x, y - 5);
+        ctx.lineTo(x, y + 5);
+        ctx.stroke();
+      }
+    }
+
+    // Radial compass bearing lines
+    ctx.strokeStyle = "rgba(217, 167, 90, 0.11)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * TAU) / 8;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (wheelRadius + 14), cy + Math.sin(a) * (wheelRadius + 14));
+      ctx.lineTo(cx + Math.cos(a) * spawnRadius, cy + Math.sin(a) * spawnRadius);
+      ctx.stroke();
+    }
+
+    // Subtle coordinate markers along left and bottom margins
+    ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = "rgba(162, 212, 232, 0.42)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    for (let i = -colsLeft; i <= colsRight; i++) {
+      if (i % 2 !== 0) continue;
+      const x = cx + i * cell;
+      if (x < 40 || x > width - 40) continue;
+      const label = String.fromCharCode(65 + Math.abs(i + 8) % 26);
+      ctx.fillText(label, x, height - 8);
+    }
+
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    for (let j = -rowsUp; j <= rowsDown; j++) {
+      if (j % 2 !== 0) continue;
+      const y = cy + j * cell;
+      if (y < 60 || y > height - 40) continue;
+      ctx.fillText(String(j + rowsUp + 1), 10, y);
+    }
+
+    // Cardinal compass labels around the outer wheel range ring
+    const ringR = wheelRadius + 28;
+    ctx.font = "700 11px Georgia, serif";
+    ctx.fillStyle = "rgba(247, 207, 134, 0.55)";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const cardinals = [
+      { label: "N", a: -Math.PI / 2 },
+      { label: "E", a: 0 },
+      { label: "S", a: Math.PI / 2 },
+      { label: "W", a: Math.PI },
+    ];
+    for (const c of cardinals) {
+      ctx.fillText(c.label, cx + Math.cos(c.a) * ringR, cy + Math.sin(c.a) * ringR);
+    }
+
+    ctx.restore();
+  }
+
+  function drawRockyShores() {
+    ctx.save();
+    for (const rock of coastalRocks) {
+      const foamBreath = 1 + Math.sin(time * 2.1 + rock.phase) * 0.032;
+
+      // Submerged shallow reef aura
+      ctx.save();
+      ctx.fillStyle = "rgba(18, 62, 82, 0.34)";
+      tracePoly(rock.outer, 0, 0, 1);
+      ctx.lineWidth = 22 * foamBreath;
+      ctx.strokeStyle = "rgba(24, 78, 102, 0.28)";
+      ctx.stroke();
+      ctx.restore();
+
+      // Animated white sea-foam surf edge
+      ctx.strokeStyle = `rgba(218, 242, 255, ${0.28 + Math.sin(time * 2.6 + rock.phase) * 0.1})`;
+      ctx.lineWidth = 3.2;
+      ctx.lineJoin = "round";
+      tracePoly(rock.outer, 0, 0, 1);
+      ctx.stroke();
+
+      // Outer wet basalt shelf
+      ctx.fillStyle = "#16212a";
+      ctx.strokeStyle = "#2b3d4b";
+      ctx.lineWidth = 2;
+      tracePoly(rock.outer);
+      ctx.fill();
+      ctx.stroke();
+
+      // Mid granite rock face
+      ctx.fillStyle = "#26333e";
+      ctx.strokeStyle = "#3f5260";
+      ctx.lineWidth = 1.6;
+      tracePoly(rock.mid);
+      ctx.fill();
+      ctx.stroke();
+
+      // High cliff ridge lit softly by moonlight
+      ctx.fillStyle = "#384854";
+      ctx.strokeStyle = "#5c707e";
+      ctx.lineWidth = 1.2;
+      tracePoly(rock.top);
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawBeaconBeam() {
+    ctx.save();
+    const beamLen = spawnRadius * 0.96;
+    const startA = wheelAngle - gateHalfArc;
+    const endA = wheelAngle + gateHalfArc;
+
+    const beamGrad = ctx.createRadialGradient(cx, cy, lighthouseRadius * 0.4, cx, cy, beamLen);
+    const boost = 0.08 * beamFlash;
+    beamGrad.addColorStop(0, `rgba(255, 232, 150, ${0.42 + boost})`);
+    beamGrad.addColorStop(0.24, `rgba(247, 207, 120, ${0.24 + boost})`);
+    beamGrad.addColorStop(0.62, `rgba(120, 220, 240, ${0.08 + boost * 0.5})`);
+    beamGrad.addColorStop(1, "rgba(120, 220, 240, 0)");
+
+    ctx.fillStyle = beamGrad;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, beamLen, startA, endA);
+    ctx.closePath();
+    ctx.fill();
+
+    // Inner gate lane guide edges
+    ctx.strokeStyle = "rgba(127, 245, 255, 0.34)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([7, 9]);
+    [startA, endA].forEach((a) => {
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a) * (wheelRadius + 8), cy + Math.sin(a) * (wheelRadius + 8));
+      ctx.lineTo(cx + Math.cos(a) * (wheelRadius + 160), cy + Math.sin(a) * (wheelRadius + 160));
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function drawBoundaryWheel() {
+    const startSolid = wheelAngle + gateHalfArc;
+    const endSolid = wheelAngle + TAU - gateHalfArc;
+    const gateStart = wheelAngle - gateHalfArc;
+    const gateEnd = wheelAngle + gateHalfArc;
+
+    ctx.save();
+
+    // Inner harbor safe water ring
+    const harborGrad = ctx.createRadialGradient(cx, cy, lighthouseRadius * 0.5, cx, cy, wheelRadius);
+    harborGrad.addColorStop(0, "rgba(255, 210, 120, 0.14)");
+    harborGrad.addColorStop(0.85, "rgba(28, 86, 112, 0.12)");
+    harborGrad.addColorStop(1, "rgba(12, 34, 48, 0.25)");
+    ctx.fillStyle = harborGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, wheelRadius, 0, TAU);
+    ctx.fill();
+
+    // Faint glowing guide arc across open Beacon Gate
+    ctx.strokeStyle = "rgba(103, 232, 249, 0.62)";
+    ctx.lineWidth = 4;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, wheelRadius, gateStart, gateEnd);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Drop shadow under solid Breakwater Ring
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.48)";
+    ctx.lineWidth = 22;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(cx, cy, wheelRadius + 2, startSolid, endSolid);
+    ctx.stroke();
+
+    // Base iron breakwater ring
+    ctx.strokeStyle = "#3a4b57";
+    ctx.lineWidth = 16;
+    ctx.beginPath();
+    ctx.arc(cx, cy, wheelRadius, startSolid, endSolid);
+    ctx.stroke();
+
+    // Brass outer armor trim
+    ctx.strokeStyle = "#d9a75a";
+    ctx.lineWidth = 4.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, wheelRadius + 7, startSolid, endSolid);
+    ctx.stroke();
+
+    // Inner dark bronze trim
+    ctx.strokeStyle = "#8a6229";
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(cx, cy, wheelRadius - 7, startSolid, endSolid);
+    ctx.stroke();
+
+    // Rivets & wheel spokes along the Breakwater Ring
+    const solidSpan = endSolid - startSolid;
+    const rivets = 16;
+    for (let i = 0; i <= rivets; i++) {
+      const a = startSolid + (solidSpan * i) / rivets;
+      const rx = cx + Math.cos(a) * wheelRadius;
+      const ry = cy + Math.sin(a) * wheelRadius;
+      ctx.fillStyle = i % 2 === 0 ? "#f7cf86" : "#6f7f8c";
+      ctx.beginPath();
+      ctx.arc(rx, ry, i % 2 === 0 ? 3.2 : 2.1, 0, TAU);
+      ctx.fill();
+    }
+
+    // Channel Gate Buoys flanking the open Beacon Gate
+    [gateStart, gateEnd].forEach((a) => {
+      const bx = cx + Math.cos(a) * wheelRadius;
+      const by = cy + Math.sin(a) * wheelRadius;
+
+      // Buoy glow
+      const glow = ctx.createRadialGradient(bx, by, 2, bx, by, 22);
+      glow.addColorStop(0, "rgba(103, 232, 249, 0.92)");
+      glow.addColorStop(1, "rgba(103, 232, 249, 0)");
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(bx, by, 22, 0, TAU);
+      ctx.fill();
+
+      // Buoy cap
+      ctx.fillStyle = "#163547";
+      ctx.strokeStyle = "#f7cf86";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(bx, by, 9, 0, TAU);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = "#8ff5ff";
+      ctx.beginPath();
+      ctx.arc(bx, by, 3.8, 0, TAU);
+      ctx.fill();
+    });
+
+    ctx.restore();
+  }
+
+  function drawLighthouse() {
+    ctx.save();
+    const lanternRatio = integrity / MAX_INTEGRITY;
+    const flicker = 0.94 + Math.sin(time * 7.2) * 0.04 + Math.cos(time * 11.5) * 0.02;
+
+    // Rocky central island shoal with animated surf collar
+    if (islandRocks && islandRocks.outer) {
+      const foamScale = 1 + Math.sin(time * 2.5) * 0.045;
+      ctx.strokeStyle = "rgba(210, 240, 255, 0.34)";
+      ctx.lineWidth = 3;
+      ctx.lineJoin = "round";
+      tracePoly(islandRocks.outer, cx, cy, foamScale);
+      ctx.stroke();
+
+      // Dark wet shoal base
+      ctx.fillStyle = "#1d2730";
+      ctx.strokeStyle = "#364654";
+      ctx.lineWidth = 2;
+      tracePoly(islandRocks.outer, cx, cy, 1);
+      ctx.fill();
+      ctx.stroke();
+
+      // Raised rocky crag
+      ctx.fillStyle = "#303d48";
+      ctx.strokeStyle = "#526473";
+      ctx.lineWidth = 1.5;
+      tracePoly(islandRocks.mid, cx, cy, 1);
+      ctx.fill();
+      ctx.stroke();
+
+      // Scattered shore boulders
+      for (const b of islandRocks.boulders) {
+        const bx = cx + Math.cos(b.a) * lighthouseRadius * b.d;
+        const by = cy + Math.sin(b.a) * lighthouseRadius * b.d;
+        ctx.fillStyle = "#28343f";
+        ctx.strokeStyle = "#4d5e6c";
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(bx, by, lighthouseRadius * b.r, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
+    // Small weathered wooden pier stub toward bottom-right
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(0.78);
+    ctx.fillStyle = "#593e24";
+    ctx.strokeStyle = "#2b1c0f";
+    ctx.lineWidth = 1.2;
+    ctx.fillRect(lighthouseRadius * 0.85, -6, lighthouseRadius * 0.56, 12);
+    ctx.strokeRect(lighthouseRadius * 0.85, -6, lighthouseRadius * 0.56, 12);
+    ctx.fillStyle = "#7a5837";
+    for (let px = lighthouseRadius * 0.94; px < lighthouseRadius * 1.38; px += 5) {
+      ctx.fillRect(px, -5, 2.5, 10);
+    }
+    ctx.restore();
+
+    // Warm light halo spilled onto the rocky island from the windows
+    const spillGrad = ctx.createRadialGradient(cx, cy, lighthouseRadius * 0.3, cx, cy, lighthouseRadius * 1.85);
+    spillGrad.addColorStop(0, `rgba(255, 238, 175, ${(0.58 + lanternRatio * 0.35) * flicker})`);
+    spillGrad.addColorStop(0.42, `rgba(247, 192, 82, ${(0.24 + lanternRatio * 0.22) * flicker})`);
+    spillGrad.addColorStop(1, "rgba(247, 192, 82, 0)");
+    ctx.fillStyle = spillGrad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, lighthouseRadius * 1.85, 0, TAU);
+    ctx.fill();
+
+    // Tower outer stone ring
+    ctx.fillStyle = "#ece3d5";
+    ctx.strokeStyle = "#6e5633";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(cx, cy, lighthouseRadius * 0.88, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+
+    // Iconic crimson stripes around the lighthouse tower
+    ctx.strokeStyle = "#c9424b";
+    ctx.lineWidth = 6.5;
+    for (let i = 0; i < 4; i++) {
+      const a = i * (Math.PI / 2) + 0.16;
+      ctx.beginPath();
+      ctx.arc(cx, cy, lighthouseRadius * 0.72, a, a + Math.PI / 3);
+      ctx.stroke();
+    }
+
+    // Glowing lighthouse windows around the tower wall (6 warm recessed panes)
+    const winCount = 6;
+    for (let i = 0; i < winCount; i++) {
+      const a = (i * TAU) / winCount + 0.26;
+      const wx = cx + Math.cos(a) * lighthouseRadius * 0.62;
+      const wy = cy + Math.sin(a) * lighthouseRadius * 0.62;
+
+      // Soft warm amber window glow
+      const wg = ctx.createRadialGradient(wx, wy, 1, wx, wy, 13);
+      wg.addColorStop(0, `rgba(255, 244, 184, ${0.95 * flicker})`);
+      wg.addColorStop(0.5, `rgba(247, 184, 68, ${0.5 * flicker})`);
+      wg.addColorStop(1, "rgba(247, 184, 68, 0)");
+      ctx.fillStyle = wg;
+      ctx.beginPath();
+      ctx.arc(wx, wy, 13, 0, TAU);
+      ctx.fill();
+
+      // Framed arched window pane
+      ctx.save();
+      ctx.translate(wx, wy);
+      ctx.rotate(a + Math.PI / 2);
+      ctx.fillStyle = "#fff1b8";
+      ctx.strokeStyle = "#3f2e17";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.rect(-3.6, -4.4, 7.2, 8.8);
+      ctx.fill();
+      ctx.stroke();
+
+      // Window mullion crossbars
+      ctx.strokeStyle = "#7a5321";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, -4.4);
+      ctx.lineTo(0, 4.4);
+      ctx.moveTo(-3.6, 0);
+      ctx.lineTo(3.6, 0);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Iron gallery deck & brass railing ring
+    ctx.fillStyle = "#26333d";
+    ctx.strokeStyle = "#f7cf86";
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.arc(cx, cy, lighthouseRadius * 0.46, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+
+    // Glowing lantern glass room windows (8 bright panes encircling the dome)
+    const glassCount = 8;
+    for (let i = 0; i < glassCount; i++) {
+      const a = (i * TAU) / glassCount + wheelAngle * 0.2;
+      const gx = cx + Math.cos(a) * lighthouseRadius * 0.36;
+      const gy = cy + Math.sin(a) * lighthouseRadius * 0.36;
+      ctx.fillStyle = lanternRatio > 0 ? "#fff6c8" : "#6e5534";
+      ctx.beginPath();
+      ctx.arc(gx, gy, 2.8, 0, TAU);
+      ctx.fill();
+    }
+
+    // Copper dome & glowing Fresnel lens directional glint
+    ctx.fillStyle = "#1f2f38";
+    ctx.strokeStyle = "#d9a75a";
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.arc(cx, cy, lighthouseRadius * 0.29, 0, TAU);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = "#fff7d2";
+    ctx.beginPath();
+    ctx.arc(cx, cy, lighthouseRadius * 0.19, 0, TAU);
+    ctx.fill();
+
+    const lx = cx + Math.cos(wheelAngle) * lighthouseRadius * 0.16;
+    const ly = cy + Math.sin(wheelAngle) * lighthouseRadius * 0.16;
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.arc(lx, ly, lighthouseRadius * 0.09, 0, TAU);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawEntities() {
+    for (const ent of entities) {
+      const bob = Math.sin(time * 4 + ent.bobOffset) * 2.2;
+      const r = ent.dist + bob;
+      const x = cx + Math.cos(ent.angle) * r;
+      const y = cy + Math.sin(ent.angle) * r;
+      const heading = ent.angle + Math.PI; // Facing inward toward lighthouse
+
+      ctx.save();
+      ctx.translate(x, y);
+
+      if (ent.type === "boat" || ent.type === "swiftBoat") {
+        const isGold = ent.type === "swiftBoat";
+        const glowColor = isGold ? "rgba(255, 218, 110, 0.65)" : "rgba(103, 232, 249, 0.58)";
+
+        // Warm lantern halo (brighter when illuminated by beam)
+        const haloR = ent.lit ? 32 : 20;
+        const g = ctx.createRadialGradient(0, 0, 2, 0, 0, haloR);
+        g.addColorStop(0, glowColor);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, haloR, 0, TAU);
+        ctx.fill();
+
+        ctx.rotate(heading);
+
+        // Boat hull
+        ctx.fillStyle = isGold ? "#f4c96b" : "#dceef7";
+        ctx.strokeStyle = isGold ? "#8a5a18" : "#1c4961";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(15, 0);
+        ctx.quadraticCurveTo(6, -10, -13, -7);
+        ctx.lineTo(-10, 0);
+        ctx.lineTo(-13, 7);
+        ctx.quadraticCurveTo(6, 10, 15, 0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        // Sail / cabin deck
+        ctx.fillStyle = ent.lit ? "#fff9e2" : isGold ? "#ffe49e" : "#7ff5ff";
+        ctx.beginPath();
+        ctx.arc(1, 0, 4.4, 0, TAU);
+        ctx.fill();
+
+        // Bow lantern
+        ctx.fillStyle = "#fff6cf";
+        ctx.beginPath();
+        ctx.arc(11, 0, 2.2, 0, TAU);
+        ctx.fill();
+      } else if (ent.type === "repair") {
+        // Emerald Repair Buoy
+        const g = ctx.createRadialGradient(0, 0, 2, 0, 0, 28);
+        g.addColorStop(0, "rgba(52, 211, 153, 0.75)");
+        g.addColorStop(1, "rgba(52, 211, 153, 0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, 28, 0, TAU);
+        ctx.fill();
+
+        ctx.fillStyle = "#10352c";
+        ctx.strokeStyle = "#34d399";
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, 13, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+
+        // Plus cross
+        ctx.fillStyle = "#d1fae5";
+        ctx.fillRect(-2.5, -7, 5, 14);
+        ctx.fillRect(-7, -2.5, 14, 5);
+      } else {
+        // Sea Mine / Heavy Ironclad Mine
+        const isHeavy = ent.type === "heavyMine";
+        const pulse = 0.72 + Math.sin(time * (isHeavy ? 9 : 6) + ent.bobOffset) * 0.28;
+
+        // Threat aura
+        const g = ctx.createRadialGradient(0, 0, 2, 0, 0, isHeavy ? 32 : 24);
+        g.addColorStop(0, isHeavy ? `rgba(255, 140, 66, ${0.55 * pulse})` : `rgba(251, 113, 133, ${0.48 * pulse})`);
+        g.addColorStop(1, "rgba(0,0,0,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(0, 0, isHeavy ? 32 : 24, 0, TAU);
+        ctx.fill();
+
+        ctx.rotate(time * (isHeavy ? 0.65 : 1.05) + ent.bobOffset);
+
+        // Spikes
+        const spikes = isHeavy ? 8 : 6;
+        ctx.strokeStyle = isHeavy ? "#ff9f54" : "#f43f5e";
+        ctx.lineWidth = 3;
+        for (let i = 0; i < spikes; i++) {
+          const a = (i * TAU) / spikes;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * 6, Math.sin(a) * 6);
+          ctx.lineTo(Math.cos(a) * (isHeavy ? 18 : 14), Math.sin(a) * (isHeavy ? 18 : 14));
+          ctx.stroke();
+        }
+
+        // Iron shell
+        ctx.fillStyle = isHeavy ? "#3b231c" : "#2d1d28";
+        ctx.strokeStyle = isHeavy && ent.hp === 1 ? "#ffd085" : isHeavy ? "#ff9f54" : "#fb7185";
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(0, 0, isHeavy ? 12 : 9.5, 0, TAU);
+        ctx.fill();
+        ctx.stroke();
+
+        // Blinking core
+        ctx.fillStyle = isHeavy ? `rgba(255, 190, 90, ${pulse})` : `rgba(255, 115, 138, ${pulse})`;
+        ctx.beginPath();
+        ctx.arc(0, 0, isHeavy ? 4.5 : 3.6, 0, TAU);
+        ctx.fill();
+      }
+
+      ctx.restore();
+
+      // Outer edge telegraph pip for incoming entities near screen edge
+      const maxVisible = Math.min(cx, cy) - 24;
+      if (ent.dist > maxVisible) {
+        const px = cx + Math.cos(ent.angle) * maxVisible;
+        const py = cy + Math.sin(ent.angle) * maxVisible;
+        ctx.save();
+        ctx.fillStyle =
+          ent.type === "mine" || ent.type === "heavyMine"
+            ? "#fb7185"
+            : ent.type === "repair"
+            ? "#34d399"
+            : ent.type === "swiftBoat"
+            ? "#ffe28a"
+            : "#67e8f9";
+        ctx.globalAlpha = 0.78;
+        ctx.beginPath();
+        ctx.arc(px, py, 4.5, 0, TAU);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawVFX() {
+    // Ripples
+    ctx.save();
+    for (const r of ripples) {
+      ctx.strokeStyle = r.color;
+      ctx.globalAlpha = Math.max(0, r.alpha);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.r, 0, TAU);
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // Flare shockwave
+    if (flareWave) {
+      ctx.save();
+      ctx.strokeStyle = `rgba(255, 226, 138, ${Math.max(0, flareWave.alpha * 0.92)})`;
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.arc(cx, cy, flareWave.r, 0, TAU);
+      ctx.stroke();
+
+      ctx.strokeStyle = `rgba(255, 252, 232, ${Math.max(0, flareWave.alpha)})`;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, cy, flareWave.r, 0, TAU);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Particles
+    ctx.save();
+    for (const p of particles) {
+      const a = clamp(p.life / p.maxLife, 0, 1);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * a, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Rain in higher watches
+    if (state === "playing" && watch >= 2) {
+      ctx.save();
+      const intensity = Math.min(1, (watch - 1) * 0.25);
+      ctx.lineWidth = 1.1;
+      for (const r of rainDrops) {
+        ctx.strokeStyle = `rgba(195, 225, 245, ${r.alpha * intensity})`;
+        ctx.beginPath();
+        ctx.moveTo(r.x, r.y);
+        ctx.lineTo(r.x - r.len * 0.24, r.y + r.len);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Floating score texts
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "bold 16px Georgia, serif";
+    for (const ft of floatingTexts) {
+      const a = clamp(ft.life / ft.maxLife, 0, 1);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = "rgba(0,0,0,0.65)";
+      ctx.fillText(ft.text, ft.x + 1, ft.y + 1);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+    }
+    ctx.restore();
+
+    // Watch transition banner
+    if (watchBanner.timer > 0 && state === "playing") {
+      const alpha = Math.min(1, watchBanner.timer * 1.4, (2.3 - watchBanner.timer + 0.1) * 3.5);
+      ctx.save();
+      ctx.globalAlpha = clamp(alpha, 0, 1);
+      ctx.textAlign = "center";
+      ctx.fillStyle = "#f7cf86";
+      ctx.font = "bold 13px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillText(watchBanner.sub, cx, cy - wheelRadius - 42);
+      ctx.fillStyle = "#f2eadc";
+      ctx.font = "bold 28px Georgia, serif";
+      ctx.fillText(watchBanner.text, cx, cy - wheelRadius - 14);
+      ctx.restore();
+    }
+
+    // Red damage vignette flash
+    if (damageFlash > 0) {
+      ctx.save();
+      const dmg = ctx.createRadialGradient(cx, cy, wheelRadius * 0.7, cx, cy, Math.max(width, height) * 0.7);
+      dmg.addColorStop(0, "rgba(251, 113, 133, 0)");
+      dmg.addColorStop(1, `rgba(251, 113, 133, ${damageFlash * 0.42})`);
+      ctx.fillStyle = dmg;
+      ctx.fillRect(0, 0, width, height);
+      ctx.restore();
+    }
+  }
+
+  function render() {
+    ctx.save();
+    if (shakeMag > 0.1) {
+      const sx = rand(-shakeMag, shakeMag);
+      const sy = rand(-shakeMag, shakeMag);
+      ctx.translate(sx, sy);
+    }
+
+    drawOcean();
+    drawChartGrid();
+    drawBeaconBeam();
+    drawRockyShores();
+    drawBoundaryWheel();
+    drawEntities();
+    drawLighthouse();
+    drawVFX();
+
+    ctx.restore();
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrame) / 1000));
+    lastFrame = now;
+
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  // Input listeners
+  function updatePointerAngle(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    const px = clientX - rect.left;
+    const py = clientY - rect.top;
+    pointerAngle = Math.atan2(py - cy, px - cx);
+    usePointerAim = true;
+  }
+
+  window.addEventListener("resize", resize);
+
+  canvas.addEventListener("pointermove", (e) => {
+    if (state === "playing") {
+      updatePointerAngle(e.clientX, e.clientY);
+    }
+  });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    if (state !== "playing") return;
+    sound.ensureContext();
+    updatePointerAngle(e.clientX, e.clientY);
+    if (flareCharge >= 100) {
+      triggerFlare();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    const code = e.code;
+    if (code === "ArrowLeft" || code === "KeyA") {
+      keys.left = true;
+    } else if (code === "ArrowRight" || code === "KeyD") {
+      keys.right = true;
+    } else if (code === "Space") {
+      if (state === "playing") {
+        e.preventDefault();
+        triggerFlare();
+      } else if (state === "menu" || state === "gameover") {
+        e.preventDefault();
+        startGame();
+      }
+    } else if (code === "Enter") {
+      if (state === "menu" || state === "gameover") {
+        startGame();
+      } else if (state === "paused") {
+        togglePause();
+      }
+    } else if (code === "KeyP" || code === "Escape") {
+      if (state === "playing" || state === "paused") {
+        togglePause();
+      }
+    } else if (code === "KeyM") {
+      sound.ensureContext();
+      sound.toggleMute();
+      updateHUD();
+    }
+  });
+
+  window.addEventListener("keyup", (e) => {
+    if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = false;
+    if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = false;
+  });
+
+  // UI Buttons
+  btnPlay.addEventListener("click", startGame);
+  btnRetry.addEventListener("click", startGame);
+  btnRestartPause.addEventListener("click", startGame);
+  btnResume.addEventListener("click", togglePause);
+  btnQuit.addEventListener("click", returnToMenu);
+  btnGameOverMenu.addEventListener("click", returnToMenu);
+  btnPause.addEventListener("click", togglePause);
+  btnFlare.addEventListener("click", triggerFlare);
+
+  btnMute.addEventListener("click", () => {
+    sound.ensureContext();
+    sound.toggleMute();
+    updateHUD();
+  });
+
+  btnMenuMute.addEventListener("click", () => {
+    sound.ensureContext();
+    sound.toggleMute();
+    updateHUD();
+  });
+
+  // Boot
+  resize();
+  buildIntegrityPips();
+  updateHUD();
+  showOverlay("menu");
+  lastFrame = performance.now();
+  requestAnimationFrame(loop);
+})();

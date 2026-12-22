@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Lighthouse Boundary Wheel</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="game-root">
+    <canvas id="game-canvas" aria-label="Lighthouse Boundary Wheel game canvas"></canvas>
+
+    <!-- In-Game Minimal HUD -->
+    <div id="hud" class="hud hidden" aria-live="polite">
+      <div class="hud-left">
+        <div class="hud-card score-card">
+          <span class="hud-label">SCORE</span>
+          <span id="hud-score" class="hud-value">0</span>
+        </div>
+        <div class="hud-card combo-card" id="combo-card">
+          <span class="hud-label">CHAIN</span>
+          <span id="hud-combo" class="hud-value">×1</span>
+        </div>
+      </div>
+
+      <div class="hud-center">
+        <div class="watch-pill">
+          <span id="hud-watch">WATCH I</span>
+          <span class="watch-sep">•</span>
+          <span id="hud-status">DUSK CALM</span>
+        </div>
+        <div class="integrity-bar" id="hud-integrity" aria-label="Lighthouse lantern integrity"></div>
+      </div>
+
+      <div class="hud-right">
+        <button id="btn-flare" class="hud-btn flare-btn" type="button" title="Trigger Foghorn Flare (Space / Click)">
+          <span class="flare-ring" id="flare-ring"></span>
+          <span class="flare-text" id="flare-text">FLARE</span>
+        </button>
+        <button id="btn-mute" class="hud-btn icon-btn" type="button" title="Toggle Sound (M)" aria-label="Toggle Sound">
+          🔊
+        </button>
+        <button id="btn-pause" class="hud-btn icon-btn" type="button" title="Pause (P / Esc)" aria-label="Pause Game">
+          ❚❚
+        </button>
+      </div>
+    </div>
+
+    <!-- Subtle Bottom Controls Hint during play -->
+    <div id="controls-hint" class="controls-hint hidden">
+      <span><strong>A / D</strong> or <strong>← / →</strong> or <strong>Mouse</strong> Rotate Wheel</span>
+      <span class="dot">•</span>
+      <span><strong>Space / Click</strong> Foghorn Flare</span>
+      <span class="dot">•</span>
+      <span>Guide <em class="cyan">Boats</em> into the Gate</span>
+      <span class="dot">•</span>
+      <span>Block <em class="crimson">Mines</em> with the Ring</span>
+    </div>
+
+    <!-- Title / Start Overlay -->
+    <section id="overlay-menu" class="overlay">
+      <div class="panel menu-panel">
+        <div class="emblem">
+          <span class="emblem-line"></span>
+          <span class="emblem-star">✦</span>
+          <span class="emblem-line"></span>
+        </div>
+        <h1 class="game-title">
+          <span class="title-top">LIGHTHOUSE</span>
+          <span class="title-main">Boundary Wheel</span>
+        </h1>
+        <p class="subtitle">
+          Turn the brass breakwater around the lantern tower.<br />
+          Open the golden gate for friendly vessels and shatter the storm.
+        </p>
+
+        <div class="legend-grid">
+          <div class="legend-item">
+            <span class="legend-swatch gate-swatch"></span>
+            <div>
+              <strong>Beacon Gate</strong>
+              <span>Pass boats &amp; repair buoys</span>
+            </div>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch ring-swatch"></span>
+            <div>
+              <strong>Breakwater Ring</strong>
+              <span>Block &amp; shatter sea mines</span>
+            </div>
+          </div>
+          <div class="legend-item">
+            <span class="legend-swatch flare-swatch"></span>
+            <div>
+              <strong>Foghorn Flare</strong>
+              <span>Space / Click when charged</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="menu-actions">
+          <button id="btn-play" class="primary-btn" type="button">SET SAIL</button>
+          <button id="btn-menu-mute" class="secondary-btn" type="button">SOUND: ON</button>
+        </div>
+
+        <div class="best-strip" id="menu-best">BEST SCORE: 0</div>
+      </div>
+    </section>
+
+    <!-- Pause Overlay -->
+    <section id="overlay-pause" class="overlay hidden">
+      <div class="panel compact-panel">
+        <h2 class="panel-title">WATCH PAUSED</h2>
+        <p class="subtitle">The beam holds steady against the tide.</p>
+        <div class="menu-actions vertical">
+          <button id="btn-resume" class="primary-btn" type="button">RESUME</button>
+          <button id="btn-restart-pause" class="secondary-btn" type="button">RESTART</button>
+          <button id="btn-quit" class="secondary-btn" type="button">TITLE SCREEN</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Game Over Overlay -->
+    <section id="overlay-gameover" class="overlay hidden">
+      <div class="panel gameover-panel">
+        <div class="emblem">
+          <span class="emblem-line"></span>
+          <span class="emblem-star crimson-text">⚓</span>
+          <span class="emblem-line"></span>
+        </div>
+        <h2 class="panel-title">LANTERN EXTINGUISHED</h2>
+        <p id="gameover-reason" class="subtitle">The storm breached the outer watch.</p>
+
+        <div class="stats-grid">
+          <div class="stat-box">
+            <span class="stat-label">SCORE</span>
+            <span id="stat-score" class="stat-value gold">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">BEST</span>
+            <span id="stat-best" class="stat-value">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">WATCH</span>
+            <span id="stat-watch" class="stat-value">I</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">RESCUED</span>
+            <span id="stat-rescued" class="stat-value cyan">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">BLOCKED</span>
+            <span id="stat-blocked" class="stat-value amber">0</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-label">MAX CHAIN</span>
+            <span id="stat-chain" class="stat-value">×1</span>
+          </div>
+        </div>
+
+        <div class="menu-actions">
+          <button id="btn-retry" class="primary-btn" type="button">RELIGHT TOWER</button>
+          <button id="btn-gameover-menu" class="secondary-btn" type="button">TITLE</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
