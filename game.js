@@ -917,6 +917,35 @@
     addFloatingText(snapped.x, snapped.y - 22, "TRACING", "#8ff5ff");
   }
 
+  function segmentIntersectsPrism(gx1, gy1, gx2, gy2) {
+    const a = gridToCanvas(gx1, gy1);
+    const b = gridToCanvas(gx2, gy2);
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const lenSq = abx * abx + aby * aby;
+    for (const prism of beaconPrisms) {
+      let t = 0;
+      if (lenSq > 0.0001) {
+        t = clamp(((prism.x - a.x) * abx + (prism.y - a.y) * aby) / lenSq, 0, 1);
+      }
+      const cxp = a.x + abx * t;
+      const cyp = a.y + aby * t;
+      if (Math.hypot(prism.x - cxp, prism.y - cyp) < prism.radius - 2) {
+        return prism;
+      }
+    }
+    return null;
+  }
+
+  function segmentsProperlyCross(a, b, c, d) {
+    const orient = (p, q, r) => (q.gx - p.gx) * (r.gy - p.gy) - (q.gy - p.gy) * (r.gx - p.gx);
+    const o1 = orient(a, b, c);
+    const o2 = orient(a, b, d);
+    const o3 = orient(c, d, a);
+    const o4 = orient(c, d, b);
+    return o1 * o2 < 0 && o3 * o4 < 0;
+  }
+
   function pushTraceNode(gx, gy) {
     if (!isValidGridPos(gx, gy)) return;
     const last = tracePath[tracePath.length - 1];
@@ -930,8 +959,20 @@
     steps.push({ gx, gy });
 
     for (const step of steps) {
+      const prev = tracePath[tracePath.length - 1];
       const key = `${step.gx},${step.gy}`;
       const start = tracePath[0];
+
+      // Prevent any traced segment from cutting through a beacon-prism obstacle
+      if (prev) {
+        const hitPrism = segmentIntersectsPrism(prev.gx, prev.gy, step.gx, step.gy);
+        if (hitPrism) {
+          hitPrism.hitFlash = 1;
+          tracerCollisionFlash = 1;
+          rejectTracePath("BLOCKED BY PRISM", step.gx, step.gy);
+          return;
+        }
+      }
 
       // Returning to the starting intersection attempts to close the boundary
       if (start && tracePath.length >= 2 && step.gx === start.gx && step.gy === start.gy) {
@@ -943,6 +984,16 @@
       if (visitedIntersections.has(key)) {
         rejectTracePath("INVALID: SELF-CROSS", step.gx, step.gy);
         return;
+      }
+
+      // Secondary segment-crossing guard for non-adjacent edges
+      if (prev && tracePath.length >= 3) {
+        for (let i = 0; i < tracePath.length - 2; i++) {
+          if (segmentsProperlyCross(tracePath[i], tracePath[i + 1], prev, step)) {
+            rejectTracePath("INVALID: SELF-CROSS", step.gx, step.gy);
+            return;
+          }
+        }
       }
 
       tracePath.push({ gx: step.gx, gy: step.gy });
@@ -982,8 +1033,29 @@
     tracer.vx = lerp(tracer.vx, targetVx, clamp(dt * accel, 0, 1));
     tracer.vy = lerp(tracer.vy, targetVy, clamp(dt * accel, 0, 1));
 
-    tracer.x = clamp(tracer.x + tracer.vx * dt, grid.originX, grid.originX + grid.width);
-    tracer.y = clamp(tracer.y + tracer.vy * dt, grid.originY, grid.originY + grid.height);
+    // Enforce strict outer grid boundary clamping & zero outward velocity on contact
+    const minX = grid.originX;
+    const maxX = grid.originX + grid.width;
+    const minY = grid.originY;
+    const maxY = grid.originY + grid.height;
+    let nextX = tracer.x + tracer.vx * dt;
+    let nextY = tracer.y + tracer.vy * dt;
+    if (nextX <= minX) {
+      nextX = minX;
+      if (tracer.vx < 0) tracer.vx = 0;
+    } else if (nextX >= maxX) {
+      nextX = maxX;
+      if (tracer.vx > 0) tracer.vx = 0;
+    }
+    if (nextY <= minY) {
+      nextY = minY;
+      if (tracer.vy < 0) tracer.vy = 0;
+    } else if (nextY >= maxY) {
+      nextY = maxY;
+      if (tracer.vy > 0) tracer.vy = 0;
+    }
+    tracer.x = nextX;
+    tracer.y = nextY;
 
     // Prevent the tracing wheel from passing through beacon-prism obstacles
     resolvePrismCollisions();
