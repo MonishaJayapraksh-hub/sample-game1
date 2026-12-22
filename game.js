@@ -1254,6 +1254,9 @@
       addRipple(pos.x, pos.y, 6, 0.82, "rgba(127, 245, 255, 0.78)");
       spawnParticles(pos.x, pos.y, 6, "#8ff5ff", 24, 90, 0.38, 2.4);
       sound.playSnapTick();
+      if (tracePath.length >= 3) {
+        updateHUD();
+      }
     }
   }
 
@@ -1266,6 +1269,7 @@
     addRipple(tracer.snapX, tracer.snapY, 8, 0.85, "rgba(103, 232, 249, 0.65)");
     setMessage("Active trail cleared. Press Space to start tracing.");
     updateTouchTraceButton();
+    updateHUD();
   }
 
   function resolvePrismCollisions() {
@@ -1436,8 +1440,17 @@
     hudStatus.textContent = def.name;
     hudLevel.textContent = `LVL ${def.num}`;
     hudTarget.textContent = String(targetArea);
-    hudActual.textContent = lastActualArea === null ? "—" : String(lastActualArea);
-    hudTerritory.classList.toggle("match", territoryFeedback === "match");
+    const previewArea =
+      tracer.isTracing && tracePath.length >= 3
+        ? computeEnclosedCells(tracePath).count
+        : lastActualArea;
+    hudActual.textContent = previewArea === null ? "—" : String(previewArea);
+    hudActual.classList.toggle("emerald", previewArea !== null && previewArea === targetArea);
+    hudActual.classList.toggle("cyan", previewArea === null || previewArea !== targetArea);
+    hudTerritory.classList.toggle(
+      "match",
+      territoryFeedback === "match" || (tracer.isTracing && previewArea === targetArea)
+    );
     hudTerritory.classList.toggle("miss", territoryFeedback === "miss");
 
     const pips = hudIntegrity.children;
