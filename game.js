@@ -414,9 +414,11 @@
     snapY: 0,
     pulse: 0,
     wakeTimer: 0,
+    isTracing: false,
     initialized: false,
   };
   let tracePath = []; // array of { gx, gy } snapped grid intersections
+  let visitedIntersections = new Set(); // unique "col,row" keys recorded during tracing
 
   // Flare ability
   let flareCharge = 50; // 0..100
@@ -599,34 +601,66 @@
     tracer.snapY = pos.y;
     tracer.pulse = 0;
     tracer.wakeTimer = 0;
+    tracer.isTracing = false;
     tracer.initialized = true;
-    tracePath = [{ gx: startGX, gy: startGY }];
+    tracePath = [];
+    visitedIntersections = new Set();
+  }
+
+  function startTracing() {
+    const snapped = gridToNearestIntersection(tracer.x, tracer.y);
+    tracer.snapGX = snapped.col;
+    tracer.snapGY = snapped.row;
+    tracer.snapX = snapped.x;
+    tracer.snapY = snapped.y;
+
+    if (tracer.isTracing) {
+      // Stop tracing while keeping the glowing trail on screen
+      tracer.isTracing = false;
+      tracer.pulse = 0.7;
+      addRipple(snapped.x, snapped.y, 10, 0.9, "rgba(247, 207, 134, 0.75)");
+      addFloatingText(snapped.x, snapped.y - 22, "TRACE LOCKED", "#f7cf86");
+      return;
+    }
+
+    // Begin a fresh tracing session anchored at the nearest grid intersection
+    tracer.isTracing = true;
+    tracePath = [];
+    visitedIntersections = new Set();
+    pushTraceNode(snapped.col, snapped.row);
+    addRipple(snapped.x, snapped.y, 10, 1.35, "rgba(103, 232, 249, 0.85)");
+    spawnParticles(snapped.x, snapped.y, 12, "#8ff5ff", 40, 130, 0.48, 2.8);
+    addFloatingText(snapped.x, snapped.y - 22, "TRACING", "#8ff5ff");
   }
 
   function pushTraceNode(gx, gy) {
+    if (!isValidGridPos(gx, gy)) return;
     const last = tracePath[tracePath.length - 1];
     if (last && last.gx === gx && last.gy === gy) return;
 
     // If moving diagonally between two grid corners, insert an orthogonal bridge
     // so every traced boundary segment stays snapped strictly to grid lines.
     if (last && Math.abs(gx - last.gx) === 1 && Math.abs(gy - last.gy) === 1) {
-      tracePath.push({ gx, gy: last.gy });
+      const midGX = gx;
+      const midGY = last.gy;
+      tracePath.push({ gx: midGX, gy: midGY });
+      visitedIntersections.add(`${midGX},${midGY}`);
     }
 
     tracePath.push({ gx, gy });
-    if (tracePath.length > 64) {
-      tracePath.splice(0, tracePath.length - 64);
-    }
+    visitedIntersections.add(`${gx},${gy}`);
 
-    const pos = gridToWorld(gx, gy);
+    const pos = gridToCanvas(gx, gy);
     tracer.pulse = 1;
-    addRipple(pos.x, pos.y, 6, 0.72, "rgba(247, 207, 134, 0.7)");
-    spawnParticles(pos.x, pos.y, 5, "#ffe296", 20, 75, 0.35, 2.2);
+    addRipple(pos.x, pos.y, 6, 0.82, "rgba(127, 245, 255, 0.78)");
+    spawnParticles(pos.x, pos.y, 6, "#8ff5ff", 24, 90, 0.38, 2.4);
     sound.playSnapTick();
   }
 
   function clearTracePath() {
-    tracePath = [{ gx: tracer.snapGX, gy: tracer.snapGY }];
+    tracer.isTracing = false;
+    tracePath = [];
+    visitedIntersections = new Set();
     tracer.pulse = 0.85;
     addRipple(tracer.snapX, tracer.snapY, 8, 0.85, "rgba(103, 232, 249, 0.65)");
   }
@@ -677,7 +711,7 @@
     tracer.snapX = nearest.x;
     tracer.snapY = nearest.y;
 
-    if (distToSnap <= grid.cellSize * 0.42) {
+    if (tracer.isTracing && distToSnap <= grid.cellSize * 0.44) {
       pushTraceNode(nearest.col, nearest.row);
     }
 
@@ -2214,46 +2248,73 @@
     if (!tracer.initialized) return;
     ctx.save();
 
-    // 1. Snapped grid-locked boundary trace polyline
-    if (tracePath.length >= 2) {
+    // 1. Glowing boundary trail behind the wheel (recorded grid intersections)
+    const hasPath = tracePath.length > 0;
+    const drawTrailStroke = () => {
+      ctx.beginPath();
+      for (let i = 0; i < tracePath.length; i++) {
+        const pt = gridToCanvas(tracePath[i].gx, tracePath[i].gy);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      // Smooth live tail connecting the last snapped node to the moving wheel
+      if (tracer.isTracing && hasPath) {
+        ctx.lineTo(tracer.x, tracer.y);
+      }
+    };
+
+    if (hasPath && (tracePath.length >= 2 || tracer.isTracing)) {
       ctx.save();
       ctx.lineCap = "round";
       ctx.lineJoin = "round";
 
-      // Soft outer cyan glow
-      ctx.strokeStyle = "rgba(103, 232, 249, 0.24)";
-      ctx.lineWidth = 7;
-      ctx.beginPath();
-      for (let i = 0; i < tracePath.length; i++) {
-        const pt = gridToWorld(tracePath[i].gx, tracePath[i].gy);
-        if (i === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      }
+      // Wide outer luminescent aura
+      const auraPulse = 0.2 + Math.sin(time * 5.2) * 0.06;
+      ctx.strokeStyle = tracer.isTracing
+        ? `rgba(103, 232, 249, ${auraPulse + 0.1})`
+        : `rgba(103, 232, 249, ${auraPulse})`;
+      ctx.lineWidth = 14;
+      drawTrailStroke();
       ctx.stroke();
 
-      // Crisp golden-brass traced boundary line
-      ctx.strokeStyle = "rgba(247, 207, 134, 0.88)";
-      ctx.lineWidth = 2.4;
-      ctx.setLineDash([8, 6]);
-      ctx.beginPath();
-      for (let i = 0; i < tracePath.length; i++) {
-        const pt = gridToWorld(tracePath[i].gx, tracePath[i].gy);
-        if (i === 0) ctx.moveTo(pt.x, pt.y);
-        else ctx.lineTo(pt.x, pt.y);
-      }
+      // Vibrant cyan mid-glow ribbon
+      ctx.strokeStyle = tracer.isTracing
+        ? "rgba(110, 242, 255, 0.68)"
+        : "rgba(110, 242, 255, 0.48)";
+      ctx.lineWidth = 5.5;
+      drawTrailStroke();
       ctx.stroke();
-      ctx.setLineDash([]);
+
+      // Bright golden-white glowing core
+      ctx.strokeStyle = tracer.isTracing
+        ? "rgba(255, 242, 190, 0.96)"
+        : "rgba(247, 207, 134, 0.88)";
+      ctx.lineWidth = 2.4;
+      drawTrailStroke();
+      ctx.stroke();
+
       ctx.restore();
     }
 
-    // Small brass corner nodes at each snapped grid intersection
+    // Glowing beacons at each recorded grid intersection
     for (let i = 0; i < tracePath.length; i++) {
-      const pt = gridToWorld(tracePath[i].gx, tracePath[i].gy);
-      ctx.fillStyle = i === tracePath.length - 1 ? "#8ff5ff" : "#f7cf86";
-      ctx.strokeStyle = "rgba(10, 25, 38, 0.85)";
+      const pt = gridToCanvas(tracePath[i].gx, tracePath[i].gy);
+      const isLatest = i === tracePath.length - 1;
+      const haloR = isLatest ? 14 + tracer.pulse * 6 : 9;
+
+      const ng = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, haloR);
+      ng.addColorStop(0, isLatest ? "rgba(190, 252, 255, 0.9)" : "rgba(103, 232, 249, 0.62)");
+      ng.addColorStop(1, "rgba(103, 232, 249, 0)");
+      ctx.fillStyle = ng;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, haloR, 0, TAU);
+      ctx.fill();
+
+      ctx.fillStyle = isLatest ? "#e0fbff" : "#ffd97d";
+      ctx.strokeStyle = "rgba(8, 22, 34, 0.9)";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, i === tracePath.length - 1 ? 4.2 : 3.1, 0, TAU);
+      ctx.arc(pt.x, pt.y, isLatest ? 4.6 : 3.2, 0, TAU);
       ctx.fill();
       ctx.stroke();
     }
@@ -2292,18 +2353,21 @@
 
     // Subtle live grid coordinate tag next to the snapped intersection
     if (state === "playing") {
-      const label = `(${formatGridCoord(tracer.snapGX, tracer.snapGY)})`;
+      const coordText = `(${formatGridCoord(tracer.snapGX, tracer.snapGY)})`;
+      const label = tracer.isTracing
+        ? `${coordText} • ${visitedIntersections.size} PTS`
+        : `${coordText} • SPACE: TRACE`;
       ctx.save();
       ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
       const tw = ctx.measureText(label).width;
-      const lx = tracer.snapX + (tracer.snapX > grid.originX + grid.width - 56 ? -tw - 14 : 14);
+      const lx = tracer.snapX + (tracer.snapX > grid.originX + grid.width - (tw + 24) ? -tw - 14 : 14);
       const ly = tracer.snapY + (tracer.snapY < grid.originY + 26 ? 16 : -14);
-      ctx.fillStyle = "rgba(6, 18, 28, 0.78)";
-      ctx.strokeStyle = "rgba(217, 167, 90, 0.45)";
+      ctx.fillStyle = tracer.isTracing ? "rgba(8, 34, 48, 0.88)" : "rgba(6, 18, 28, 0.78)";
+      ctx.strokeStyle = tracer.isTracing ? "rgba(103, 232, 249, 0.78)" : "rgba(217, 167, 90, 0.45)";
       ctx.lineWidth = 1;
-      ctx.fillRect(lx - 4, ly - 8, tw + 8, 16);
-      ctx.strokeRect(lx - 4, ly - 8, tw + 8, 16);
-      ctx.fillStyle = "#f7cf86";
+      ctx.fillRect(lx - 5, ly - 8, tw + 10, 16);
+      ctx.strokeRect(lx - 5, ly - 8, tw + 10, 16);
+      ctx.fillStyle = tracer.isTracing ? "#a6f6ff" : "#f7cf86";
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
       ctx.fillText(label, lx, ly);
@@ -2314,14 +2378,15 @@
     ctx.save();
     ctx.translate(tracer.x, tracer.y);
 
-    // Subtle ground halo
-    const wh = ctx.createRadialGradient(0, 0, 4, 0, 0, 30);
-    wh.addColorStop(0, "rgba(255, 224, 140, 0.42)");
-    wh.addColorStop(0.55, "rgba(103, 232, 249, 0.16)");
+    // Subtle ground halo (brighter cyan-gold when actively tracing)
+    const haloRadius = tracer.isTracing ? 38 : 30;
+    const wh = ctx.createRadialGradient(0, 0, 4, 0, 0, haloRadius);
+    wh.addColorStop(0, tracer.isTracing ? "rgba(127, 245, 255, 0.72)" : "rgba(255, 224, 140, 0.42)");
+    wh.addColorStop(0.5, tracer.isTracing ? "rgba(247, 207, 134, 0.28)" : "rgba(103, 232, 249, 0.16)");
     wh.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = wh;
     ctx.beginPath();
-    ctx.arc(0, 0, 30, 0, TAU);
+    ctx.arc(0, 0, haloRadius, 0, TAU);
     ctx.fill();
 
     // Water shadow
@@ -2469,11 +2534,14 @@
     } else if (code === "Space") {
       if (state === "playing") {
         e.preventDefault();
-        triggerFlare();
+        sound.ensureContext();
+        startTracing();
       } else if (state === "menu" || state === "gameover") {
         e.preventDefault();
         startGame();
       }
+    } else if (code === "KeyF" && state === "playing") {
+      triggerFlare();
     } else if (code === "Enter") {
       if (state === "menu" || state === "gameover") {
         startGame();
@@ -2536,6 +2604,11 @@
     canvasToGrid,
     gridToNearestIntersection,
     isValidGridPos,
+    getTrace: () => ({
+      isTracing: tracer.isTracing,
+      path: tracePath.map((p) => ({ col: p.gx, row: p.gy })),
+      visited: Array.from(visitedIntersections),
+    }),
   };
 
   // Boot
