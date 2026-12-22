@@ -76,7 +76,7 @@
       num: 5,
       name: "TEMPEST WATCH",
       targetArea: 12,
-      timeLimit: 65,
+      timeLimit: 60,
       fogSpeed: 62,
       fogDensity: 0.74,
       refractionAlpha: 0.2,
