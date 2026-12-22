@@ -419,6 +419,8 @@
   };
   let tracePath = []; // array of { gx, gy } snapped grid intersections
   let visitedIntersections = new Set(); // unique "col,row" keys recorded during tracing
+  let closedBoundaries = []; // valid closed polygons: { path, area, flash }
+  let rejectedTrace = null; // { path, timer } crimson flash when an invalid path is rejected
 
   // Flare ability
   let flareCharge = 50; // 0..100
@@ -605,6 +607,92 @@
     tracer.initialized = true;
     tracePath = [];
     visitedIntersections = new Set();
+    closedBoundaries = [];
+    rejectedTrace = null;
+  }
+
+  function computeGridPolygonArea(path) {
+    if (path.length < 3) return 0;
+    let sum = 0;
+    for (let i = 0; i < path.length; i++) {
+      const a = path[i];
+      const b = path[(i + 1) % path.length];
+      sum += a.gx * b.gy - b.gx * a.gy;
+    }
+    return Math.abs(sum) * 0.5;
+  }
+
+  function getPolygonCentroidCanvas(path) {
+    if (path.length === 0) return { x: tracer.x, y: tracer.y };
+    let sx = 0;
+    let sy = 0;
+    for (const p of path) {
+      const c = gridToCanvas(p.gx, p.gy);
+      sx += c.x;
+      sy += c.y;
+    }
+    return { x: sx / path.length, y: sy / path.length };
+  }
+
+  function rejectTracePath(reason, gx, gy) {
+    const pos = gridToCanvas(gx, gy);
+    rejectedTrace = {
+      path: tracePath.concat([{ gx, gy }]),
+      timer: 0.72,
+    };
+    tracer.isTracing = false;
+    tracePath = [];
+    visitedIntersections = new Set();
+    tracer.pulse = 1;
+    shakeMag = Math.max(shakeMag, 4.5);
+    sound.playClang(true);
+    addRipple(pos.x, pos.y, 10, 1.25, "rgba(251, 113, 133, 0.85)");
+    spawnParticles(pos.x, pos.y, 14, "#fb7185", 40, 150, 0.5, 2.8);
+    addFloatingText(pos.x, pos.y - 22, reason, "#fb7185");
+  }
+
+  function finalizeClosedBoundary() {
+    const closedPath = tracePath.slice();
+    const area = computeGridPolygonArea(closedPath);
+    const start = closedPath[0];
+    const startPos = gridToCanvas(start.gx, start.gy);
+
+    if (closedPath.length < 4) {
+      rejectTracePath("INVALID: TOO SMALL", start.gx, start.gy);
+      return false;
+    }
+    if (area < 1) {
+      rejectTracePath("INVALID: NO AREA", start.gx, start.gy);
+      return false;
+    }
+
+    // Valid closed boundary!
+    closedBoundaries.push({
+      path: closedPath,
+      area,
+      flash: 1,
+    });
+    if (closedBoundaries.length > 12) {
+      closedBoundaries.shift();
+    }
+
+    const pts = Math.round(area * 50) * combo;
+    score += pts;
+    addCharge(12);
+    updateHUD();
+
+    const center = getPolygonCentroidCanvas(closedPath);
+    tracer.isTracing = false;
+    tracePath = [];
+    visitedIntersections = new Set();
+    tracer.pulse = 1;
+    beamFlash = Math.min(1, beamFlash + 0.55);
+    sound.playRepair();
+    addRipple(startPos.x, startPos.y, 12, 1.7, "rgba(52, 211, 153, 0.92)");
+    spawnParticles(startPos.x, startPos.y, 20, "#34d399", 55, 210, 0.65, 3.2);
+    spawnParticles(center.x, center.y, 14, "#ffe296", 35, 130, 0.55, 2.8);
+    addFloatingText(center.x, center.y - 10, `CLOSED! +${pts}`, "#34d399");
+    return true;
   }
 
   function startTracing() {
@@ -615,11 +703,8 @@
     tracer.snapY = snapped.y;
 
     if (tracer.isTracing) {
-      // Stop tracing while keeping the glowing trail on screen
-      tracer.isTracing = false;
-      tracer.pulse = 0.7;
-      addRipple(snapped.x, snapped.y, 10, 0.9, "rgba(247, 207, 134, 0.75)");
-      addFloatingText(snapped.x, snapped.y - 22, "TRACE LOCKED", "#f7cf86");
+      // Pressing Space mid-trace cancels/rejects an unclosed path
+      rejectTracePath("UNCLOSED PATH", snapped.col, snapped.row);
       return;
     }
 
@@ -627,6 +712,7 @@
     tracer.isTracing = true;
     tracePath = [];
     visitedIntersections = new Set();
+    rejectedTrace = null;
     pushTraceNode(snapped.col, snapped.row);
     addRipple(snapped.x, snapped.y, 10, 1.35, "rgba(103, 232, 249, 0.85)");
     spawnParticles(snapped.x, snapped.y, 12, "#8ff5ff", 40, 130, 0.48, 2.8);
@@ -638,29 +724,46 @@
     const last = tracePath[tracePath.length - 1];
     if (last && last.gx === gx && last.gy === gy) return;
 
-    // If moving diagonally between two grid corners, insert an orthogonal bridge
-    // so every traced boundary segment stays snapped strictly to grid lines.
+    // Build ordered steps (insert an orthogonal bridge if stepping diagonally)
+    const steps = [];
     if (last && Math.abs(gx - last.gx) === 1 && Math.abs(gy - last.gy) === 1) {
-      const midGX = gx;
-      const midGY = last.gy;
-      tracePath.push({ gx: midGX, gy: midGY });
-      visitedIntersections.add(`${midGX},${midGY}`);
+      steps.push({ gx, gy: last.gy });
     }
+    steps.push({ gx, gy });
 
-    tracePath.push({ gx, gy });
-    visitedIntersections.add(`${gx},${gy}`);
+    for (const step of steps) {
+      const key = `${step.gx},${step.gy}`;
+      const start = tracePath[0];
 
-    const pos = gridToCanvas(gx, gy);
-    tracer.pulse = 1;
-    addRipple(pos.x, pos.y, 6, 0.82, "rgba(127, 245, 255, 0.78)");
-    spawnParticles(pos.x, pos.y, 6, "#8ff5ff", 24, 90, 0.38, 2.4);
-    sound.playSnapTick();
+      // Returning to the starting intersection attempts to close the boundary
+      if (start && tracePath.length >= 2 && step.gx === start.gx && step.gy === start.gy) {
+        finalizeClosedBoundary();
+        return;
+      }
+
+      // Reject self-intersecting paths (revisiting any non-start intersection)
+      if (visitedIntersections.has(key)) {
+        rejectTracePath("INVALID: SELF-CROSS", step.gx, step.gy);
+        return;
+      }
+
+      tracePath.push({ gx: step.gx, gy: step.gy });
+      visitedIntersections.add(key);
+
+      const pos = gridToCanvas(step.gx, step.gy);
+      tracer.pulse = 1;
+      addRipple(pos.x, pos.y, 6, 0.82, "rgba(127, 245, 255, 0.78)");
+      spawnParticles(pos.x, pos.y, 6, "#8ff5ff", 24, 90, 0.38, 2.4);
+      sound.playSnapTick();
+    }
   }
 
   function clearTracePath() {
     tracer.isTracing = false;
     tracePath = [];
     visitedIntersections = new Set();
+    closedBoundaries = [];
+    rejectedTrace = null;
     tracer.pulse = 0.85;
     addRipple(tracer.snapX, tracer.snapY, 8, 0.85, "rgba(103, 232, 249, 0.65)");
   }
@@ -716,6 +819,17 @@
     }
 
     tracer.pulse = Math.max(0, tracer.pulse - dt * 3.2);
+
+    // Decay visual flashes for closed boundaries & rejected paths
+    for (const cb of closedBoundaries) {
+      cb.flash = Math.max(0, cb.flash - dt * 1.4);
+    }
+    if (rejectedTrace) {
+      rejectedTrace.timer -= dt;
+      if (rejectedTrace.timer <= 0) {
+        rejectedTrace = null;
+      }
+    }
   }
 
   function makeJaggedPoly(cx0, cy0, rx, ry, points, jitter, seed) {
@@ -2248,6 +2362,53 @@
     if (!tracer.initialized) return;
     ctx.save();
 
+    // 0. Render validated closed boundaries (glowing emerald-cyan filled regions)
+    for (const cb of closedBoundaries) {
+      if (cb.path.length < 3) continue;
+      ctx.save();
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      for (let i = 0; i < cb.path.length; i++) {
+        const pt = gridToCanvas(cb.path[i].gx, cb.path[i].gy);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.closePath();
+
+      ctx.fillStyle = `rgba(52, 211, 153, ${0.14 + cb.flash * 0.24})`;
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(52, 211, 153, ${0.28 + cb.flash * 0.35})`;
+      ctx.lineWidth = 10;
+      ctx.stroke();
+
+      ctx.strokeStyle = cb.flash > 0.2 ? "#d1fae5" : "rgba(110, 245, 200, 0.9)";
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 0b. Brief crimson flash for rejected invalid paths
+    if (rejectedTrace && rejectedTrace.path.length >= 2) {
+      const ra = clamp(rejectedTrace.timer / 0.72, 0, 1);
+      ctx.save();
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.strokeStyle = `rgba(251, 113, 133, ${ra * 0.92})`;
+      ctx.lineWidth = 5;
+      ctx.setLineDash([8, 6]);
+      ctx.beginPath();
+      for (let i = 0; i < rejectedTrace.path.length; i++) {
+        const pt = gridToCanvas(rejectedTrace.path[i].gx, rejectedTrace.path[i].gy);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
     // 1. Glowing boundary trail behind the wheel (recorded grid intersections)
     const hasPath = tracePath.length > 0;
     const drawTrailStroke = () => {
@@ -2299,22 +2460,39 @@
     // Glowing beacons at each recorded grid intersection
     for (let i = 0; i < tracePath.length; i++) {
       const pt = gridToCanvas(tracePath[i].gx, tracePath[i].gy);
+      const isStart = i === 0;
       const isLatest = i === tracePath.length - 1;
-      const haloR = isLatest ? 14 + tracer.pulse * 6 : 9;
+      const haloR = isStart ? 18 + Math.sin(time * 6) * 3 : isLatest ? 14 + tracer.pulse * 6 : 9;
 
       const ng = ctx.createRadialGradient(pt.x, pt.y, 1, pt.x, pt.y, haloR);
-      ng.addColorStop(0, isLatest ? "rgba(190, 252, 255, 0.9)" : "rgba(103, 232, 249, 0.62)");
+      ng.addColorStop(
+        0,
+        isStart
+          ? "rgba(52, 211, 153, 0.95)"
+          : isLatest
+          ? "rgba(190, 252, 255, 0.9)"
+          : "rgba(103, 232, 249, 0.62)"
+      );
       ng.addColorStop(1, "rgba(103, 232, 249, 0)");
       ctx.fillStyle = ng;
       ctx.beginPath();
       ctx.arc(pt.x, pt.y, haloR, 0, TAU);
       ctx.fill();
 
-      ctx.fillStyle = isLatest ? "#e0fbff" : "#ffd97d";
+      // Distinct pulsing target ring around the starting intersection so players know where to close
+      if (isStart && tracer.isTracing) {
+        ctx.strokeStyle = "rgba(52, 211, 153, 0.9)";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 10 + Math.sin(time * 6) * 2.5, 0, TAU);
+        ctx.stroke();
+      }
+
+      ctx.fillStyle = isStart ? "#6ee7b7" : isLatest ? "#e0fbff" : "#ffd97d";
       ctx.strokeStyle = "rgba(8, 22, 34, 0.9)";
       ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(pt.x, pt.y, isLatest ? 4.6 : 3.2, 0, TAU);
+      ctx.arc(pt.x, pt.y, isStart ? 5.2 : isLatest ? 4.6 : 3.2, 0, TAU);
       ctx.fill();
       ctx.stroke();
     }
@@ -2608,6 +2786,11 @@
       isTracing: tracer.isTracing,
       path: tracePath.map((p) => ({ col: p.gx, row: p.gy })),
       visited: Array.from(visitedIntersections),
+      closedCount: closedBoundaries.length,
+      closedBoundaries: closedBoundaries.map((cb) => ({
+        area: cb.area,
+        path: cb.path.map((p) => ({ col: p.gx, row: p.gy })),
+      })),
     }),
   };
 
