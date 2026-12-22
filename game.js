@@ -1402,8 +1402,17 @@
     }
   }
 
+  function clearKeys() {
+    keys.left = false;
+    keys.right = false;
+    keys.up = false;
+    keys.down = false;
+    document.querySelectorAll(".dpad .touch-btn.pressed").forEach((b) => b.classList.remove("pressed"));
+  }
+
   // Screen & State Management (Phase 16)
   function showOverlay(target) {
+    clearKeys();
     overlayMenu.classList.toggle("hidden", target !== "menu");
     overlayInstructions.classList.toggle("hidden", target !== "instructions");
     overlayPause.classList.toggle("hidden", target !== "pause");
@@ -3383,6 +3392,10 @@
     } else if (code === "KeyH" && (state === "playing" || state === "menu" || state === "paused")) {
       showInstructions(state);
     } else if (code === "Space") {
+      if (e.repeat) {
+        e.preventDefault();
+        return;
+      }
       if (state === "playing") {
         e.preventDefault();
         sound.ensureContext();
@@ -3409,6 +3422,8 @@
       updateHUD();
     }
   });
+
+  window.addEventListener("blur", clearKeys);
 
   window.addEventListener("keyup", (e) => {
     if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = false;
