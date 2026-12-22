@@ -347,6 +347,24 @@
 
   const sound = new SoundEngine();
 
+  // Configurable grid coordinate system (rows × cols of square cells)
+  const GRID_CONFIG = {
+    rows: 10,
+    cols: 16,
+    marginX: 52,
+    marginY: 62,
+  };
+
+  const grid = {
+    rows: GRID_CONFIG.rows,
+    cols: GRID_CONFIG.cols,
+    cellSize: 64,
+    originX: 0,
+    originY: 0,
+    width: 1024,
+    height: 640,
+  };
+
   // Viewport geometry
   let width = 1280;
   let height = 720;
@@ -355,7 +373,7 @@
   let wheelRadius = 150;
   let lighthouseRadius = 42;
   let spawnRadius = 560;
-  let gridCell = 72;
+  let gridCell = 64;
   let dpr = 1;
 
   // Game state
@@ -455,19 +473,18 @@
     wheelRadius = clamp(minDim * 0.225, 96, 175);
     lighthouseRadius = clamp(wheelRadius * 0.27, 28, 46);
     spawnRadius = Math.hypot(cx, cy) + 70;
-    gridCell = clamp(Math.round(minDim / 10), 60, 88);
+    updateGridLayout();
 
     if (!tracer.initialized) {
       resetTracer();
     } else {
-      tracer.x = clamp(tracer.x, 36, width - 36);
-      tracer.y = clamp(tracer.y, 36, height - 36);
-      const snapped = worldToNearestGrid(tracer.x, tracer.y);
-      tracer.snapGX = snapped.gx;
-      tracer.snapGY = snapped.gy;
-      const pos = gridToWorld(snapped.gx, snapped.gy);
-      tracer.snapX = pos.x;
-      tracer.snapY = pos.y;
+      tracer.x = clamp(tracer.x, grid.originX, grid.originX + grid.width);
+      tracer.y = clamp(tracer.y, grid.originY, grid.originY + grid.height);
+      const snapped = gridToNearestIntersection(tracer.x, tracer.y);
+      tracer.snapGX = snapped.col;
+      tracer.snapGY = snapped.row;
+      tracer.snapX = snapped.x;
+      tracer.snapY = snapped.y;
     }
 
     if (seaStreaks.length === 0) {
@@ -476,25 +493,101 @@
     buildCoastalGeometry();
   }
 
-  function gridToWorld(gx, gy) {
+  function updateGridLayout() {
+    const availW = Math.max(240, width - GRID_CONFIG.marginX * 2);
+    const availH = Math.max(200, height - GRID_CONFIG.marginY * 2);
+    grid.cellSize = Math.max(24, Math.floor(Math.min(availW / grid.cols, availH / grid.rows)));
+    grid.width = grid.cols * grid.cellSize;
+    grid.height = grid.rows * grid.cellSize;
+    grid.originX = Math.round(cx - grid.width * 0.5);
+    grid.originY = Math.round(cy - grid.height * 0.5);
+    gridCell = grid.cellSize;
+  }
+
+  function setGridDimensions(rows, cols) {
+    const nextRows = clamp(Math.round(Number(rows) || GRID_CONFIG.rows), 2, 40);
+    const nextCols = clamp(Math.round(Number(cols) || GRID_CONFIG.cols), 2, 60);
+    grid.rows = nextRows;
+    grid.cols = nextCols;
+    updateGridLayout();
+
+    // Clamp existing trace path nodes to new bounds
+    tracePath = tracePath.filter((p) => isValidGridPos(p.gx, p.gy));
+    if (tracePath.length === 0) {
+      resetTracer();
+    } else {
+      const snapped = gridToNearestIntersection(tracer.x, tracer.y);
+      tracer.snapGX = snapped.col;
+      tracer.snapGY = snapped.row;
+      tracer.snapX = snapped.x;
+      tracer.snapY = snapped.y;
+      tracer.x = clamp(tracer.x, grid.originX, grid.originX + grid.width);
+      tracer.y = clamp(tracer.y, grid.originY, grid.originY + grid.height);
+    }
+    return { rows: grid.rows, cols: grid.cols, cellSize: grid.cellSize };
+  }
+
+  function isValidGridPos(col, row) {
+    return col >= 0 && col <= grid.cols && row >= 0 && row <= grid.rows;
+  }
+
+  function gridToCanvas(col, row) {
     return {
-      x: cx + gx * gridCell,
-      y: cy + gy * gridCell,
+      x: grid.originX + col * grid.cellSize,
+      y: grid.originY + row * grid.cellSize,
     };
+  }
+
+  function canvasToGrid(x, y, options = {}) {
+    let col = (x - grid.originX) / grid.cellSize;
+    let row = (y - grid.originY) / grid.cellSize;
+
+    if (options.floor) {
+      col = Math.floor(col);
+      row = Math.floor(row);
+      if (options.clamp) {
+        col = clamp(col, 0, grid.cols - 1);
+        row = clamp(row, 0, grid.rows - 1);
+      }
+    } else {
+      if (options.round) {
+        col = Math.round(col);
+        row = Math.round(row);
+      }
+      if (options.clamp) {
+        col = clamp(col, 0, grid.cols);
+        row = clamp(row, 0, grid.rows);
+      }
+    }
+    return { col, row };
+  }
+
+  function gridToNearestIntersection(x, y) {
+    const g = canvasToGrid(x, y, { round: true, clamp: true });
+    const pos = gridToCanvas(g.col, g.row);
+    return { col: g.col, row: g.row, x: pos.x, y: pos.y };
+  }
+
+  function gridToWorld(gx, gy) {
+    return gridToCanvas(gx, gy);
   }
 
   function worldToNearestGrid(x, y) {
-    return {
-      gx: Math.round((x - cx) / gridCell),
-      gy: Math.round((y - cy) / gridCell),
-    };
+    const g = canvasToGrid(x, y, { round: true, clamp: true });
+    return { gx: g.col, gy: g.row };
+  }
+
+  function formatGridCoord(col, row) {
+    return `${col}, ${row}`;
   }
 
   function resetTracer() {
-    // Start resting cleanly on a major grid intersection east of the lighthouse
-    const startGX = 2;
-    const startGY = 0;
-    const pos = gridToWorld(startGX, startGY);
+    // Start resting cleanly on an intersection east of the central lighthouse
+    const centerCol = Math.floor(grid.cols * 0.5);
+    const centerRow = Math.floor(grid.rows * 0.5);
+    const startGX = clamp(centerCol + 2, 0, grid.cols);
+    const startGY = clamp(centerRow, 0, grid.rows);
+    const pos = gridToCanvas(startGX, startGY);
     tracer.x = pos.x;
     tracer.y = pos.y;
     tracer.vx = 0;
@@ -554,8 +647,8 @@
     tracer.vx = lerp(tracer.vx, targetVx, clamp(dt * accel, 0, 1));
     tracer.vy = lerp(tracer.vy, targetVy, clamp(dt * accel, 0, 1));
 
-    tracer.x = clamp(tracer.x + tracer.vx * dt, 36, width - 36);
-    tracer.y = clamp(tracer.y + tracer.vy * dt, 36, height - 36);
+    tracer.x = clamp(tracer.x + tracer.vx * dt, grid.originX, grid.originX + grid.width);
+    tracer.y = clamp(tracer.y + tracer.vy * dt, grid.originY, grid.originY + grid.height);
 
     const speed = Math.hypot(tracer.vx, tracer.vy);
     if (speed > 4) {
@@ -566,28 +659,26 @@
         addRipple(tracer.x, tracer.y, 8, 0.45, "rgba(127, 245, 255, 0.28)");
       }
     } else {
-      // Gentle magnetic settle toward the nearest grid intersection when idle
-      const nearest = worldToNearestGrid(tracer.x, tracer.y);
-      const pos = gridToWorld(nearest.gx, nearest.gy);
-      const dist = Math.hypot(pos.x - tracer.x, pos.y - tracer.y);
-      if (dist < gridCell * 0.42) {
-        tracer.x = lerp(tracer.x, pos.x, clamp(dt * 3.8, 0, 1));
-        tracer.y = lerp(tracer.y, pos.y, clamp(dt * 3.8, 0, 1));
+      // Gentle magnetic settle toward the nearest valid grid intersection when idle
+      const nearest = gridToNearestIntersection(tracer.x, tracer.y);
+      const dist = Math.hypot(nearest.x - tracer.x, nearest.y - tracer.y);
+      if (dist < grid.cellSize * 0.42) {
+        tracer.x = lerp(tracer.x, nearest.x, clamp(dt * 3.8, 0, 1));
+        tracer.y = lerp(tracer.y, nearest.y, clamp(dt * 3.8, 0, 1));
       }
     }
 
-    // Snap boundary tracing to the nearest grid intersection
-    const nearest = worldToNearestGrid(tracer.x, tracer.y);
-    const snapPos = gridToWorld(nearest.gx, nearest.gy);
-    const distToSnap = Math.hypot(snapPos.x - tracer.x, snapPos.y - tracer.y);
+    // Snap boundary tracing to the nearest valid grid intersection
+    const nearest = gridToNearestIntersection(tracer.x, tracer.y);
+    const distToSnap = Math.hypot(nearest.x - tracer.x, nearest.y - tracer.y);
 
-    tracer.snapGX = nearest.gx;
-    tracer.snapGY = nearest.gy;
-    tracer.snapX = snapPos.x;
-    tracer.snapY = snapPos.y;
+    tracer.snapGX = nearest.col;
+    tracer.snapGY = nearest.row;
+    tracer.snapX = nearest.x;
+    tracer.snapY = nearest.y;
 
-    if (distToSnap <= gridCell * 0.42) {
-      pushTraceNode(nearest.gx, nearest.gy);
+    if (distToSnap <= grid.cellSize * 0.42) {
+      pushTraceNode(nearest.col, nearest.row);
     }
 
     tracer.pulse = Math.max(0, tracer.pulse - dt * 3.2);
@@ -1403,59 +1494,76 @@
   }
 
   function drawChartGrid() {
-    // Clear, crisp nautical coordinate grid overlaid on the dark ocean
-    const cell = gridCell;
+    // Configurable rows × cols coordinate grid anchored at (originX, originY)
+    const { rows, cols, originX, originY, width: gW, height: gH } = grid;
+    const centerCol = cols * 0.5;
+    const centerRow = rows * 0.5;
     ctx.save();
 
-    // Vertical lines centered on the lighthouse
-    const colsLeft = Math.ceil(cx / cell);
-    const colsRight = Math.ceil((width - cx) / cell);
-    for (let i = -colsLeft; i <= colsRight; i++) {
-      const x = Math.round(cx + i * cell) + 0.5;
-      const isMajor = i % 2 === 0;
-      ctx.strokeStyle = isMajor ? "rgba(120, 198, 226, 0.22)" : "rgba(95, 168, 198, 0.11)";
-      ctx.lineWidth = isMajor ? 1.2 : 1;
+    // Subtle bounded chart backdrop tint
+    ctx.fillStyle = "rgba(8, 28, 44, 0.16)";
+    ctx.fillRect(originX, originY, gW, gH);
+
+    // Vertical grid lines (col 0..cols)
+    for (let col = 0; col <= cols; col++) {
+      const p = gridToCanvas(col, 0);
+      const x = Math.round(p.x) + 0.5;
+      const isBorder = col === 0 || col === cols;
+      const isCenter = Math.abs(col - centerCol) < 0.01;
+      const isMajor = col % 2 === 0;
+      ctx.strokeStyle = isBorder
+        ? "rgba(217, 167, 90, 0.48)"
+        : isCenter
+        ? "rgba(217, 167, 90, 0.28)"
+        : isMajor
+        ? "rgba(120, 198, 226, 0.24)"
+        : "rgba(95, 168, 198, 0.12)";
+      ctx.lineWidth = isBorder ? 1.8 : isMajor || isCenter ? 1.2 : 1;
       ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, height);
+      ctx.moveTo(x, originY);
+      ctx.lineTo(x, originY + gH);
       ctx.stroke();
     }
 
-    // Horizontal lines centered on the lighthouse
-    const rowsUp = Math.ceil(cy / cell);
-    const rowsDown = Math.ceil((height - cy) / cell);
-    for (let j = -rowsUp; j <= rowsDown; j++) {
-      const y = Math.round(cy + j * cell) + 0.5;
-      const isMajor = j % 2 === 0;
-      ctx.strokeStyle = isMajor ? "rgba(120, 198, 226, 0.22)" : "rgba(95, 168, 198, 0.11)";
-      ctx.lineWidth = isMajor ? 1.2 : 1;
+    // Horizontal grid lines (row 0..rows)
+    for (let row = 0; row <= rows; row++) {
+      const p = gridToCanvas(0, row);
+      const y = Math.round(p.y) + 0.5;
+      const isBorder = row === 0 || row === rows;
+      const isCenter = Math.abs(row - centerRow) < 0.01;
+      const isMajor = row % 2 === 0;
+      ctx.strokeStyle = isBorder
+        ? "rgba(217, 167, 90, 0.48)"
+        : isCenter
+        ? "rgba(217, 167, 90, 0.28)"
+        : isMajor
+        ? "rgba(120, 198, 226, 0.24)"
+        : "rgba(95, 168, 198, 0.12)";
+      ctx.lineWidth = isBorder ? 1.8 : isMajor || isCenter ? 1.2 : 1;
       ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(width, y);
+      ctx.moveTo(originX, y);
+      ctx.lineTo(originX + gW, y);
       ctx.stroke();
     }
 
-    // Crisp crosshair ticks at major intersections
-    ctx.strokeStyle = "rgba(217, 167, 90, 0.34)";
+    // Crisp brass crosshair ticks at major intersections
+    ctx.strokeStyle = "rgba(217, 167, 90, 0.36)";
     ctx.lineWidth = 1.25;
-    for (let i = -colsLeft; i <= colsRight; i++) {
-      if (i % 2 !== 0) continue;
-      const x = cx + i * cell;
-      for (let j = -rowsUp; j <= rowsDown; j++) {
-        if (j % 2 !== 0) continue;
-        const y = cy + j * cell;
-        if (Math.hypot(x - cx, y - cy) < wheelRadius * 0.9) continue;
+    for (let col = 0; col <= cols; col += 2) {
+      for (let row = 0; row <= rows; row += 2) {
+        const pt = gridToCanvas(col, row);
+        if (Math.hypot(pt.x - cx, pt.y - cy) < wheelRadius * 0.9) continue;
         ctx.beginPath();
-        ctx.moveTo(x - 5, y);
-        ctx.lineTo(x + 5, y);
-        ctx.moveTo(x, y - 5);
-        ctx.lineTo(x, y + 5);
+        ctx.moveTo(pt.x - 4.5, pt.y);
+        ctx.lineTo(pt.x + 4.5, pt.y);
+        ctx.moveTo(pt.x, pt.y - 4.5);
+        ctx.lineTo(pt.x, pt.y + 4.5);
         ctx.stroke();
       }
     }
 
     // Radial compass bearing lines
-    ctx.strokeStyle = "rgba(217, 167, 90, 0.11)";
+    ctx.strokeStyle = "rgba(217, 167, 90, 0.1)";
     ctx.lineWidth = 1;
     for (let i = 0; i < 8; i++) {
       const a = (i * TAU) / 8;
@@ -1465,26 +1573,24 @@
       ctx.stroke();
     }
 
-    // Subtle coordinate markers along left and bottom margins
+    // Column index labels along bottom border
+    const colStep = cols > 20 ? 2 : 1;
     ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
-    ctx.fillStyle = "rgba(162, 212, 232, 0.42)";
+    ctx.fillStyle = "rgba(172, 218, 236, 0.56)";
     ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    for (let i = -colsLeft; i <= colsRight; i++) {
-      if (i % 2 !== 0) continue;
-      const x = cx + i * cell;
-      if (x < 40 || x > width - 40) continue;
-      const label = String.fromCharCode(65 + Math.abs(i + 8) % 26);
-      ctx.fillText(label, x, height - 8);
+    ctx.textBaseline = "top";
+    for (let col = 0; col <= cols; col += colStep) {
+      const pt = gridToCanvas(col, rows);
+      ctx.fillText(String(col), pt.x, pt.y + 6);
     }
 
-    ctx.textAlign = "left";
+    // Row index labels along left border
+    const rowStep = rows > 16 ? 2 : 1;
+    ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    for (let j = -rowsUp; j <= rowsDown; j++) {
-      if (j % 2 !== 0) continue;
-      const y = cy + j * cell;
-      if (y < 60 || y > height - 40) continue;
-      ctx.fillText(String(j + rowsUp + 1), 10, y);
+    for (let row = 0; row <= rows; row += rowStep) {
+      const pt = gridToCanvas(0, row);
+      ctx.fillText(String(row), pt.x - 8, pt.y);
     }
 
     // Cardinal compass labels around the outer wheel range ring
@@ -2184,6 +2290,26 @@
     ctx.strokeRect(-dSize, -dSize, dSize * 2, dSize * 2);
     ctx.restore();
 
+    // Subtle live grid coordinate tag next to the snapped intersection
+    if (state === "playing") {
+      const label = `(${formatGridCoord(tracer.snapGX, tracer.snapGY)})`;
+      ctx.save();
+      ctx.font = "600 10px 'Segoe UI', system-ui, sans-serif";
+      const tw = ctx.measureText(label).width;
+      const lx = tracer.snapX + (tracer.snapX > grid.originX + grid.width - 56 ? -tw - 14 : 14);
+      const ly = tracer.snapY + (tracer.snapY < grid.originY + 26 ? 16 : -14);
+      ctx.fillStyle = "rgba(6, 18, 28, 0.78)";
+      ctx.strokeStyle = "rgba(217, 167, 90, 0.45)";
+      ctx.lineWidth = 1;
+      ctx.fillRect(lx - 4, ly - 8, tw + 8, 16);
+      ctx.strokeRect(lx - 4, ly - 8, tw + 8, 16);
+      ctx.fillStyle = "#f7cf86";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, lx, ly);
+      ctx.restore();
+    }
+
     // 3. Movable brass Tracing Wheel sprite (helm compass)
     ctx.save();
     ctx.translate(tracer.x, tracer.y);
@@ -2393,6 +2519,24 @@
     sound.toggleMute();
     updateHUD();
   });
+
+  // Expose grid API for runtime inspection & reconfiguration
+  window.LighthouseGrid = {
+    getConfig: () => ({
+      rows: grid.rows,
+      cols: grid.cols,
+      cellSize: grid.cellSize,
+      originX: grid.originX,
+      originY: grid.originY,
+      width: grid.width,
+      height: grid.height,
+    }),
+    setDimensions: setGridDimensions,
+    gridToCanvas,
+    canvasToGrid,
+    gridToNearestIntersection,
+    isValidGridPos,
+  };
 
   // Boot
   resize();
