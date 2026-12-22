@@ -432,6 +432,9 @@
   let visitedIntersections = new Set(); // unique "col,row" keys recorded during tracing
   let closedBoundaries = []; // valid closed polygons: { path, area, flash }
   let rejectedTrace = null; // { path, timer } crimson flash when an invalid path is rejected
+  let beaconPrisms = []; // glowing prism obstacle assemblies on grid cells
+  let prismHitCooldown = 0; // throttle audio/text spam when sliding along a prism
+  let tracerCollisionFlash = 0; // brief crimson-gold ring around wheel on impact
 
   // Flare ability
   let flareCharge = 50; // 0..100
@@ -506,6 +509,95 @@
       initAtmosphere();
     }
     buildCoastalGeometry();
+    buildBeaconPrisms();
+  }
+
+  function buildBeaconPrisms() {
+    // Deterministic balanced placement inside interior grid cells,
+    // safely away from the central lighthouse and the tracer spawn cell.
+    const cCol = Math.floor(grid.cols * 0.5);
+    const cRow = Math.floor(grid.rows * 0.5);
+    const candidates = [
+      { col: cCol - 4, row: cRow - 3, hue: "cyan" },
+      { col: cCol + 3, row: cRow - 3, hue: "amber" },
+      { col: cCol - 5, row: cRow + 2, hue: "violet" },
+      { col: cCol + 4, row: cRow + 2, hue: "cyan" },
+      { col: cCol - 1, row: cRow - 4, hue: "amber" },
+      { col: cCol + 1, row: cRow + 3, hue: "violet" },
+    ];
+
+    const startCol = clamp(cCol + 2, 0, grid.cols);
+    const startRow = clamp(cRow, 0, grid.rows);
+
+    beaconPrisms = [];
+    for (let i = 0; i < candidates.length; i++) {
+      const cand = candidates[i];
+      const col = clamp(cand.col, 1, Math.max(1, grid.cols - 2));
+      const row = clamp(cand.row, 1, Math.max(1, grid.rows - 2));
+      const pos = gridToCanvas(col + 0.5, row + 0.5);
+      const distLighthouse = Math.hypot(pos.x - cx, pos.y - cy);
+      const startPos = gridToCanvas(startCol, startRow);
+      const distStart = Math.hypot(pos.x - startPos.x, pos.y - startPos.y);
+
+      if (distLighthouse < wheelRadius * 0.92 || distStart < grid.cellSize * 1.1) continue;
+      if (beaconPrisms.some((p) => p.col === col && p.row === row)) continue;
+
+      beaconPrisms.push({
+        col,
+        row,
+        x: pos.x,
+        y: pos.y,
+        radius: clamp(grid.cellSize * 0.38, 16, 26),
+        hue: cand.hue,
+        phase: i * 1.15,
+        hitFlash: 0,
+      });
+    }
+  }
+
+  function resolvePrismCollisions() {
+    const wheelHitR = 17;
+    let collided = false;
+
+    for (const prism of beaconPrisms) {
+      const dx = tracer.x - prism.x;
+      const dy = tracer.y - prism.y;
+      const dist = Math.hypot(dx, dy);
+      const minDist = prism.radius + wheelHitR;
+
+      if (dist < minDist) {
+        collided = true;
+        const nx = dist > 0.001 ? dx / dist : 1;
+        const ny = dist > 0.001 ? dy / dist : 0;
+
+        // Push the tracing wheel cleanly outside the prism obstacle
+        tracer.x = clamp(prism.x + nx * minDist, grid.originX, grid.originX + grid.width);
+        tracer.y = clamp(prism.y + ny * minDist, grid.originY, grid.originY + grid.height);
+
+        // Remove inward velocity component so the wheel slides instead of passing through
+        const vn = tracer.vx * nx + tracer.vy * ny;
+        if (vn < 0) {
+          tracer.vx -= vn * nx * 1.18;
+          tracer.vy -= vn * ny * 1.18;
+        }
+
+        // Visual & audio collision feedback (lightly throttled while sliding)
+        prism.hitFlash = 1;
+        tracerCollisionFlash = 1;
+        if (prismHitCooldown <= 0) {
+          prismHitCooldown = 0.24;
+          const contactX = prism.x + nx * prism.radius;
+          const contactY = prism.y + ny * prism.radius;
+          shakeMag = Math.max(shakeMag, 4.8);
+          sound.playClang(false);
+          addRipple(contactX, contactY, 8, 1.15, "rgba(255, 118, 148, 0.88)");
+          spawnParticles(contactX, contactY, 12, "#ffb3c6", 55, 180, 0.42, 2.8);
+          spawnParticles(contactX, contactY, 6, "#fff1c2", 40, 120, 0.32, 2.2);
+          addFloatingText(contactX, contactY - 18, "BLOCKED!", "#ff8fab");
+        }
+      }
+    }
+    return collided;
   }
 
   function updateGridLayout() {
@@ -539,6 +631,7 @@
       tracer.x = clamp(tracer.x, grid.originX, grid.originX + grid.width);
       tracer.y = clamp(tracer.y, grid.originY, grid.originY + grid.height);
     }
+    buildBeaconPrisms();
     return { rows: grid.rows, cols: grid.cols, cellSize: grid.cellSize };
   }
 
@@ -892,6 +985,9 @@
     tracer.x = clamp(tracer.x + tracer.vx * dt, grid.originX, grid.originX + grid.width);
     tracer.y = clamp(tracer.y + tracer.vy * dt, grid.originY, grid.originY + grid.height);
 
+    // Prevent the tracing wheel from passing through beacon-prism obstacles
+    resolvePrismCollisions();
+
     const speed = Math.hypot(tracer.vx, tracer.vy);
     if (speed > 4) {
       tracer.spin += ((tracer.vx + tracer.vy * 0.6) * dt) / 20;
@@ -924,6 +1020,11 @@
     }
 
     tracer.pulse = Math.max(0, tracer.pulse - dt * 3.2);
+    prismHitCooldown = Math.max(0, prismHitCooldown - dt);
+    tracerCollisionFlash = Math.max(0, tracerCollisionFlash - dt * 3.4);
+    for (const prism of beaconPrisms) {
+      prism.hitFlash = Math.max(0, prism.hitFlash - dt * 3.2);
+    }
 
     // Decay visual flashes for closed boundaries & rejected paths
     for (const cb of closedBoundaries) {
@@ -2481,6 +2582,132 @@
     }
   }
 
+  function drawBeaconPrisms() {
+    ctx.save();
+    for (const p of beaconPrisms) {
+      const pulse = 0.78 + Math.sin(time * 3.2 + p.phase) * 0.22;
+      const hit = p.hitFlash;
+
+      // Color palette per prism assembly
+      const pal =
+        p.hue === "amber"
+          ? { glow: "255, 204, 102", fill: "#ffcf70", edge: "#fff2c2", dark: "#4a2c0b" }
+          : p.hue === "violet"
+          ? { glow: "192, 132, 252", fill: "#c084fc", edge: "#f3e8ff", dark: "#2b1644" }
+          : { glow: "103, 232, 249", fill: "#67e8f9", edge: "#e0fbff", dark: "#0b3544" };
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+
+      // Subtle glowing cell footprint frame
+      const halfCell = grid.cellSize * 0.44;
+      ctx.strokeStyle =
+        hit > 0.1
+          ? `rgba(255, 115, 148, ${0.55 + hit * 0.4})`
+          : `rgba(${pal.glow}, ${0.18 * pulse})`;
+      ctx.lineWidth = hit > 0.1 ? 2 : 1;
+      ctx.strokeRect(-halfCell, -halfCell, halfCell * 2, halfCell * 2);
+
+      // Outer radiant refraction glow (flares bright crimson-white on collision)
+      const glowR = p.radius * (2.25 + hit * 0.75);
+      const rg = ctx.createRadialGradient(0, 0, p.radius * 0.18, 0, 0, glowR);
+      if (hit > 0.05) {
+        rg.addColorStop(0, `rgba(255, 140, 165, ${0.72 * hit + 0.25})`);
+        rg.addColorStop(0.5, `rgba(255, 90, 130, ${0.35 * hit})`);
+        rg.addColorStop(1, "rgba(255, 90, 130, 0)");
+      } else {
+        rg.addColorStop(0, `rgba(${pal.glow}, ${0.52 * pulse})`);
+        rg.addColorStop(0.5, `rgba(${pal.glow}, ${0.18 * pulse})`);
+        rg.addColorStop(1, `rgba(${pal.glow}, 0)`);
+      }
+      ctx.fillStyle = rg;
+      ctx.beginPath();
+      ctx.arc(0, 0, glowR, 0, TAU);
+      ctx.fill();
+
+      // Expanding collision warning ring
+      if (hit > 0.05) {
+        ctx.strokeStyle = `rgba(255, 120, 150, ${hit * 0.9})`;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(0, 0, p.radius + 6 + (1 - hit) * 18, 0, TAU);
+        ctx.stroke();
+      }
+
+      // Rotating thin light caustics radiating from prism facets
+      ctx.save();
+      ctx.rotate(time * 0.45 + p.phase);
+      ctx.strokeStyle = hit > 0.1 ? "rgba(255, 220, 230, 0.45)" : `rgba(${pal.glow}, ${0.22 * pulse})`;
+      ctx.lineWidth = 1.6;
+      for (let i = 0; i < 4; i++) {
+        const a = (i * Math.PI) / 2;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * p.radius * 0.65, Math.sin(a) * p.radius * 0.65);
+        ctx.lineTo(Math.cos(a) * p.radius * 1.48, Math.sin(a) * p.radius * 1.48);
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      // Heavy bolted brass-and-iron octagonal base assembly
+      ctx.fillStyle = "#172531";
+      ctx.strokeStyle = hit > 0.1 ? "#ff8fab" : "#d9a75a";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      for (let i = 0; i < 8; i++) {
+        const a = (i * TAU) / 8 + Math.PI / 8;
+        const bx = Math.cos(a) * p.radius;
+        const by = Math.sin(a) * p.radius;
+        if (i === 0) ctx.moveTo(bx, by);
+        else ctx.lineTo(bx, by);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Glowing multi-faceted beacon crystal prism inside the cage
+      ctx.save();
+      ctx.rotate(-time * 0.55 + p.phase);
+      const pr = p.radius * 0.68;
+      ctx.fillStyle = hit > 0.2 ? "#ffe3ea" : pal.fill;
+      ctx.strokeStyle = hit > 0.2 ? "#ff4d79" : pal.edge;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      for (let i = 0; i < 6; i++) {
+        const a = (i * TAU) / 6;
+        const px = Math.cos(a) * pr;
+        const py = Math.sin(a) * pr;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Inner crystal facet highlight star
+      ctx.strokeStyle = pal.dark;
+      ctx.globalAlpha = 0.42;
+      ctx.lineWidth = 1.1;
+      for (let i = 0; i < 3; i++) {
+        const a = (i * TAU) / 3;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * pr, Math.sin(a) * pr);
+        ctx.lineTo(Math.cos(a + Math.PI) * pr, Math.sin(a + Math.PI) * pr);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      // Bright core specular glint
+      ctx.fillStyle = "#ffffff";
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(3, pr * 0.28), 0, TAU);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawTracingWheel() {
     if (!tracer.initialized) return;
     ctx.save();
@@ -2755,12 +2982,21 @@
     ctx.arc(0, 0, 14.5, 0, TAU);
     ctx.stroke();
 
-    ctx.strokeStyle = "#e8bc6e";
-    ctx.lineWidth = 3;
+    ctx.strokeStyle = tracerCollisionFlash > 0.1 ? "#ff7597" : "#e8bc6e";
+    ctx.lineWidth = tracerCollisionFlash > 0.1 ? 3.8 : 3;
     ctx.beginPath();
     ctx.arc(0, 0, 14.5, 0, TAU);
     ctx.stroke();
     ctx.restore();
+
+    // Brief crimson warning ring around wheel on prism collision
+    if (tracerCollisionFlash > 0.05) {
+      ctx.strokeStyle = `rgba(255, 117, 151, ${tracerCollisionFlash * 0.9})`;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 21 + (1 - tracerCollisionFlash) * 8, 0, TAU);
+      ctx.stroke();
+    }
 
     // Precision inner hub & glowing cyan jewel center
     ctx.fillStyle = "#162d3d";
@@ -2803,6 +3039,7 @@
     drawBeaconBeam();
     drawRockyShores();
     drawBoundaryWheel();
+    drawBeaconPrisms();
     drawTracingWheel();
     drawEntities();
     drawLighthouse();
@@ -2951,6 +3188,8 @@
         path: cb.path.map((p) => ({ col: p.gx, row: p.gy })),
       })),
     }),
+    getPrisms: () =>
+      beaconPrisms.map((p) => ({ col: p.col, row: p.row, x: p.x, y: p.y, radius: p.radius, hue: p.hue })),
   };
 
   // Boot
